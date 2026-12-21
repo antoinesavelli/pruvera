@@ -539,16 +539,18 @@ def _deep(top: Path, depth: int) -> None:
 def test_apply_survives_a_very_deep_candidate_and_goes_on_to_the_next(
     state: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A tree deeper than the recursion limit and PATH_MAX makes `rmtree` give up: that candidate
-    is a `failed` line, the status is 1, and the normal candidate after it is still deleted."""
+    """A tree deeper than the recursion limit and PATH_MAX: an older `rmtree` gives up on it, a
+    newer one deletes it. Either way nothing escapes, the status and the `failed` line match what
+    happened, and the normal candidate after it is still deleted."""
     deep = state / "overlays" / "deep"
     try:
         _deep(deep, 2500)
         os.utime(deep, (LONG_AGO - 86400, LONG_AGO - 86400))  # older, so it goes first
         retention._unlock(deep)  # no ENAMETOOLONG or RecursionError escapes
-        assert retention.apply(state) == 1
+        status = retention.apply(state)
         captured = capsys.readouterr()
-        assert f"failed {deep}" in captured.err
+        assert status == int(deep.exists())
+        assert (f"failed {deep}" in captured.err) == deep.exists()
         assert "freed 17 bytes" in captured.out and not (state / "overlays" / "stale").exists()
     finally:
         subprocess.run(["rm", "-rf", str(deep)], check=False)
