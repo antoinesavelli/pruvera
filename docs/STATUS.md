@@ -1,5 +1,7 @@
 # pruvera: status
 
+> **Public copy:** a path named below that is missing here (such as `issues/`, `fixtures/`, most of `results/` or an unlisted plan) is in the private working repo; see [`README.md`](../README.md#what-this-public-copy-holds).
+
 Single owner of dynamic status (what is built, live and open). Edit in place as phases land, and record the
 evidence that each phase is done. The design is in [`DESIGN.md`](DESIGN.md), the decisions in
 [`DECISIONS.md`](DECISIONS.md).

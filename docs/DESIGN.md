@@ -1,5 +1,7 @@
 # pruvera: design
 
+> **Public copy:** a path named below that is missing here (such as `issues/`, `fixtures/`, most of `results/` or an unlisted plan) is in the private working repo; see [`README.md`](../README.md#what-this-public-copy-holds).
+
 Status: approved. The decisions it rests on are the owner's, from the grilling session of 2026-09-29, and are
 rows in [`DECISIONS.md`](DECISIONS.md); the system is built, and what is built, live and open is in
 [`STATUS.md`](STATUS.md).
@@ -10,8 +12,6 @@ to the section of the same number here. Sections 2, 8 and 10 of the old file are
 parked work, the owner's questions) and section 6 (the phases) is in `STATUS.md`; a reference below to
 "decision N", "Q1" to "Q4" or "Phase N" names a row or section there. Edit this file in place when the design
 changes, and add a `DECISIONS.md` row for the decision.
-
-> **About the paths in this file.** This is the plan of the private working repo. A public copy of that repo contains the harness, its tests and the method, but not the fixture, the planted-issue catalogue, the recorded results (apart from `results/public/`) or some plans, so a reference below to `fixtures/`, `issues/`, `results/`, `variants/` or an unlisted plan names something that stays private. `README.md` says what can and cannot be reproduced from the public copy.
 
 ## 1. Goal and scope
 
