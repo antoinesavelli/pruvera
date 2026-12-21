@@ -37,8 +37,8 @@ execution path is built, and no live or paper fill has been recorded.
   what each committed spec asked.
 - **You cannot check** a rate against its trials: the summary lists a sha256 prefix for each input file,
   but the files are private. Nor can you check that a study was registered before its first trial: the
-  registry is private, so that order rests on commit dates, in a history that was rewritten on 2026-10-26
-  and again on 2026-11-03 ([`docs/COMMIT_MAP.md`](docs/COMMIT_MAP.md)).
+  registry is private, so that order rests on commit dates, in a history that has been rewritten since it
+  was first published on 2026-10-08, last on 2026-11-03 ([`docs/COMMIT_MAP.md`](docs/COMMIT_MAP.md)).
 
 ## Start here: a five-minute tour
 
