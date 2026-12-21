@@ -25,11 +25,16 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      # The interpreter is pinned to 3.12, the version the suite is run under locally. pyproject.toml's
+      # requires-python ">=3.12" is a floor, not a pin: without this, uv takes the runner's own Python, and
+      # ubuntu-latest moving from 3.12 to 3.14 (2026-12) turned the badge red with no commit (35b00a1).
       - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
 
-      # pyproject.toml has requires-python ">=3.12" and ruff's target-version py312. uv.lock pins every package,
-      # including the test-time numpy, pandas, pyarrow and PyYAML and the exact pytest, ruff and mypy: a new
-      # release's rules cannot turn a green badge red between two commits; bump them on purpose.
+      # ruff's target-version is py312. uv.lock pins every package, including the test-time numpy, pandas, pyarrow
+      # and PyYAML and the exact pytest, ruff and mypy: a new release's rules cannot turn a green badge red between
+      # two commits; bump them on purpose. Raise the Python pin the same way.
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
