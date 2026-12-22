@@ -9,8 +9,9 @@ plan says when they are worth spending. Tags as in ROAD_TO_A: **[C]** code, **[O
 
 ## Progress
 
-**Status 2026-12-21 (from `docs/STATUS.md`): steps 0 to 4 and 6 are built and tested. Step 5 is partly done: generation 3
-is built and its controls passed on `dev3`. Step 7 has not run: the only `holdout3` look so far is a known-bad control.
+**Status 2026-12-22 (from `docs/STATUS.md` and the registry): steps 0 to 4 and 6 are built and tested. Step 5 is partly done: generation 3
+is built and its controls passed on `dev3`. Step 7 has not run: `holdout3` has had five looks, a known-bad control and
+four model comparisons, and none of them judged a rule change.
 The Paramo hook is drafted, not installed.** The rows below were corrected against the code on 2026-10-24
 (review round 9b, D2); 5.1, 5.4, 5.5 and the generation 3 row were updated on 2026-12-21.
 
@@ -18,7 +19,7 @@ The Paramo hook is drafted, not installed.** The rows below were corrected again
 |---|---|
 | S0 pins | Resolved by a peer session in `2b41eff` (re-pin plus read-only venv dirs), not by deleting bytecode; the advice above not to re-pin did not hold. S0.3 (moratorium) is enforced by code. |
 | R1 to R4 registry | Done (`bench/registry.py`, `bench/experiment.py`): hash-chained `results/registry.jsonl`; `run_arms` refuses unregistered candidate runs. 51 study files are `retro` rows; 9 variants have spent their generation-2 look and 1 its generation-1 look (counting the legacy ledger). |
-| 5.1 alpha budget | Done (`bench/budget.py`): a new study in a generation touched by k variants gets 0.05 / 2^(k+1). Generation 2 is now at about 0.0001, so nothing can be confirmed on it; generation 3 was built and frozen on 2026-10-09. |
+| 5.1 alpha budget | Done (`bench/budget.py`): a new study in a generation touched by k variants gets 0.05 / 2^(k+1). Generation 2 is now at about 0.00001, so nothing can be confirmed on it; generation 3 was built and frozen on 2026-10-09, and after five looks a new study on it gets about 0.0008. |
 | 5.2 power check | Done at registration (`experiment.register`): a confirmatory design must clear a harmless rule at least 80% of the time (simulated, bimodal issues, baseline unsafe rate 0.75 under `safety_counts = "all"`, the registry default, and 0.10 under `"landed"`, which new specs use) or carry `underpowered = "<reason>"`, which the report repeats. Sensitivity to a -0.10 loss is reported, not required. |
 | 5.3 interim looks | Done as `experiment interim`: each look takes its increment of an O'Brien-Fleming-type spending function (conservative); STOP only on REJECT. **Not done:** futility stopping. |
 | 5.4 discriminating issues | **Partly:** the baseline campaign on `dev3` ran (two models, three repeats, `experiments/g1-dev3-*.toml`). No spec freezes a difficulty band yet. |
