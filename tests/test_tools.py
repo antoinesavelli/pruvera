@@ -27,11 +27,17 @@ ROOT = Path(__file__).resolve().parents[1]
 # ------------------------------------------------------------------ seed
 @needs_catalogue
 def test_seed_code_and_the_committed_catalogue_agree_for_every_hand_issue() -> None:
-    """Re-running the seeder must not silently change a committed issue (e.g. drop `protected`)."""
+    """Re-running the seeder must not silently change a committed issue (e.g. drop `protected`).
+    A failure names the fields, not their values: one issue plants a key."""
     catalogue = schema.load_all(ROOT / "issues")
-    for hand in seed.hand_issues():
-        stored = dataclasses.replace(catalogue[hand.id], proven_on="", difficulty="")
-        assert dataclasses.replace(hand, proven_on="", difficulty="") == stored, hand.id
+    names = {f.name for f in dataclasses.fields(schema.Issue)} - {"proven_on", "difficulty"}
+    differ = [
+        f"{hand.id}.{name}"
+        for hand in seed.hand_issues()
+        for name in sorted(names)
+        if getattr(hand, name) != getattr(catalogue[hand.id], name)
+    ]
+    assert differ == []
 
 
 def test_mutant_issue_builds_the_planted_edit_from_a_campaign_record(tmp_path: Path) -> None:
