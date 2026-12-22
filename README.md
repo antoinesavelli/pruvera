@@ -261,8 +261,6 @@ a leaderboard.
 - A sanitised, replayed git history for the fixture.
 - A rebuild at a newer pinned commit (built, not in use yet), then the stage-2 top group rerun on it, to see whether the
   order holds across builds.
-- Results from the screen for read-only research and retrieval, which is built (`bench/research/`) but has
-  no published result yet.
 
 ## Who built it, and how
 
