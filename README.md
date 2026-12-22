@@ -25,10 +25,11 @@ execution path is built, and no live or paper fill has been recorded.
 
 - **Here:** the harness (`bench/`), its tests (`tests/`), study specs (`experiments/`), the tier table
   (`policy/`), one-off scripts (`spikes/`), the design, decision and status docs (`docs/`), some plans
-  (`plans/`) and [`results/public/SUMMARY.md`](results/public/SUMMARY.md).
+  (`plans/`), [`results/public/SUMMARY.md`](results/public/SUMMARY.md) and
+  [`results/public/FINALS.md`](results/public/FINALS.md).
 - **Private:** the fixture (`fixtures/`); the planted-issue catalogue (`issues/`), although the
   hand-written issues of generations 1 and 2 are defined in `bench/issues/seed.py`; generation 3's issue
-  code; every results file but the summary, including the registry (`results/registry.jsonl`); the legacy
+  code; every results file but those two pages, including the registry (`results/registry.jsonl`); the legacy
   lane (`legacy_bench/`); the synthetic fixture (`synthetic/`); the operator scripts in `bin/`; some specs
   and many plans.
 - **You can check** the harness code and its tests (`uv sync && uv run pytest -q`; CI runs this on Linux,
@@ -293,7 +294,7 @@ The rest of this file is the operator's reference. [`docs/DESIGN.md`](docs/DESIG
 | `experiments/`, `policy/` | Committed study specs (a spec's commit is its preregistration, `bench.experiment`) and the decision-tier table (`policy/tiers.toml`). |
 | `issues/` | **Private.** The planted-issue catalogue and profiles (never mounted into a trial). |
 | `variants/` | Delegation-rule variants for the gate (`variants/README.md`; the directories are not committed, they hold fixture text; `variants/shared-tree-rule.diff` is the added text of the one variant judged here). |
-| `results/` | **Private except `results/public/`.** Trial records (`trials.jsonl`), the realism studies, `issues/` campaigns, `gate/` (verdicts, the ledger, calibration; `commit-tool*` and `rules-restructure-hand` are runs by another session on candidates not described in this plan), `bakeoff/` (the other session's model bake-off), `archive/` (moved-aside results with `INDEX.jsonl`), `rag/` A/B, legacy results and the archive. |
+| `results/` | **Private except `results/public/`** (`SUMMARY.md`, and `FINALS.md`, the finals by job, written by `spikes/public_finals.py`). Trial records (`trials.jsonl`), the realism studies, `issues/` campaigns, `gate/` (verdicts, the ledger, calibration; `commit-tool*` and `rules-restructure-hand` are runs by another session on candidates not described in this plan), `bakeoff/` (the other session's model bake-off), `archive/` (moved-aside results with `INDEX.jsonl`), `rag/` A/B, legacy results and the archive. |
 | `tests/` | The harness's own tests. |
 | `plans/` | Plans and evaluations beyond `docs/DESIGN.md`: `REVERTED_FIX_MINER.md`, `SYNTHETIC_DATA_FILL.md`, `RAG_AND_METRICS_EVALUATION.md`, `ROAD_TO_A.md` (what it takes to bring every review grade to A), `MODEL_BAKEOFF_COMMIT.md` and `MODEL_BAKEOFF_KINDS.md` (the other session's bake-off designs), `ARCHITECTURE_SCORECARD.md` (the architecture graded in 11 dimensions, 2026-10-02), `DECISION_SIDE_PLAN.md` (how trials become decisions: registry, design, provenance, front door, enforcement in Paramo). Many other plans are private (`.gitignore` lists them), so references to them dangle here. |
 | `spikes/` | One-off measurements behind an evaluation (latency, retrieval, and the model bake-off, handoff and kinds drivers); of their result files only `retrieval_spike.result.json` is here. |

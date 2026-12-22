@@ -13,6 +13,10 @@ realism check (the Phases section below has each phase's status and what is stil
 `python3 -m bench.cli check`; `python3 -m bench.cli trial --help` for one trial; `README.md` has the
 commands for campaigns, scoring, the gate and the tests.
 
+**Public finals page (2026-12-22; decision 62): published.** `spikes/public_finals.py` writes
+`results/public/FINALS.md` (which local model got which job) from the scored result files;
+`tests/test_public_finals.py` recomputes its intervals and, with the private results present, its text.
+
 **Renamed 2026-10-03:** `AIModels/agent-testing/` is now `AIModels/pruvera/` (`plans/RENAME_TO_PRUVERA.md`). Records, dated findings and history keep the old path; `layout.artifact_dir` resolves it.
 
 ### Status 2026-10-13 (the header of the old PLAN.md)
