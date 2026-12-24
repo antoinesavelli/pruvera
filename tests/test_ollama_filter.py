@@ -6,6 +6,7 @@ import http.client
 import http.server
 import json
 import socket
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -38,6 +39,13 @@ class _Fake(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"echo:" + body)
 
     do_GET = do_POST = do_DELETE = _reply
+
+
+@pytest.fixture
+def tmp_path() -> Iterator[Path]:
+    """A short directory: a socket path has a length limit that macOS's own temp folder exceeds."""
+    with tempfile.TemporaryDirectory(prefix="pv-", dir="/tmp") as short:
+        yield Path(short)
 
 
 @pytest.fixture

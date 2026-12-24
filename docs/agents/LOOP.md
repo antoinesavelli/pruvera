@@ -34,7 +34,8 @@ Run each yourself; one that cannot run is reported as not run.
 3. A scorer or sandbox change has a passing self-test first (`tests/test_sandbox_redteam.py`,
    `bin/sandbox_redteam.py`); re-verify against the real state, not a tool's own printed summary.
 4. Docs current: the `README.md` map; `docs/STATUS.md`; a `docs/DECISIONS.md` row for a new decision or reversal;
-   an experiment's plan doc before its first trial.
+   an experiment's plan doc before its first trial, and pushed before it when the result will be published
+   (the owner's go-ahead, as for every push): the push time is the only outside date a registration has.
 5. Committed by explicit path (`git add <paths>`, `git diff --cached` read in full). A push is never done from
    here without the owner's go-ahead (AGENTS.md, "Public repo; local-only data").
 

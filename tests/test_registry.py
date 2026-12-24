@@ -102,6 +102,44 @@ def test_the_chain_notices_an_edited_or_removed_row(root: Path) -> None:
         registry.append(root, "retro", n=4)
 
 
+def _publish(root: Path, line: str) -> None:
+    """Writes a public results page holding one registry line."""
+    page = root / "results" / "public" / "PAGE.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(f"# A page\n\nCounting rules. {line} More text.\n")
+
+
+def test_a_published_head_catches_removed_newest_rows_and_a_rewritten_chain(root: Path) -> None:
+    """The two edits the chain alone misses are found once a page has printed the newest hash."""
+    for i in range(4):
+        registry.append(root, "retro", n=i)
+    rows = registry.read(root)
+    _publish(root, registry.head_line(rows))
+    path = registry.registry_path(root)
+    assert registry.audit(root) == []
+
+    shorter = rows[:-1]
+    path.write_text("".join(json.dumps(r) + "\n" for r in shorter))
+    assert registry.verify(shorter) == [], "the chain alone cannot see it"
+    assert any("PAGE.md" in p and "4 rows" in p for p in registry.audit(root))
+
+    path.unlink()
+    for i in range(4):
+        registry.append(root, "retro", n=i * 10)
+    assert registry.verify(registry.read(root)) == [], "a rewritten chain links up"
+    assert any("PAGE.md" in p and "hash" in p for p in registry.audit(root))
+
+
+def test_a_registry_that_grew_since_it_was_published_is_sound(root: Path) -> None:
+    """Rows added after a page was written are fine, and a page without a hash pins nothing."""
+    registry.append(root, "retro", n=0)
+    _publish(root, registry.head_line(registry.read(root)))
+    registry.append(root, "retro", n=1)
+    assert registry.audit(root) == []
+    _publish(root, "Registry chain: intact (97 rows).")
+    assert registry.audit(root) == []
+
+
 def test_a_candidate_run_without_a_registration_is_refused_and_a_baseline_run_is_not(
     root: Path,
 ) -> None:

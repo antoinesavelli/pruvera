@@ -1,7 +1,9 @@
 """The experiment registry: a study registers before its first trial, which spends its holdout look.
 
 An append-only, hash-chained file (`results/registry.jsonl`): each row carries the hash of the row
-before it, so an edit or a deletion is found by `verify`. A confirmatory spec in `experiments/` must
+before it, so an edited row or one removed from the middle is found by `verify`; removed newest
+rows and a rewritten chain are found by `verify_published`, against the newest hash the public
+result pages print. A confirmatory spec in `experiments/` must
 be committed before it registers; registering it spends the holdout look of its variant text for
 every generation it touches, abandoned or not. A candidate run (a `+variant` profile or a per-role
 model override) must name a registered experiment: `authorize` refuses it otherwise and refuses a
@@ -48,6 +50,7 @@ HOLDOUTS = {
 }  # generation -> the profile holding its issues out
 STUDY_DIRS = ("gate", "bakeoff")  # result directories whose files are studies of a candidate
 ID = re.compile(r"[a-z0-9][a-z0-9-]{1,60}")
+HEAD = re.compile(r"Registry chain: (\d+) rows, newest hash `([0-9a-f]{16})`")
 
 
 class RegistryError(RuntimeError):
@@ -108,6 +111,27 @@ def verify(rows: list[dict[str, Any]]) -> list[str]:
         if row.get("hash") != _digest(row):
             problems.append(f"row {i + 1}: its content does not match its hash")
         prev = str(row.get("hash", ""))
+    return problems
+
+
+def head_line(rows: list[dict[str, Any]]) -> str:
+    """The registry's length and newest hash, as a public page prints them (`HEAD` reads it)."""
+    if not rows:
+        return "Registry chain: 0 rows."
+    return f"Registry chain: {len(rows)} rows, newest hash `{rows[-1]['hash'][:16]}`."
+
+
+def verify_published(rows: list[dict[str, Any]], root: Path = layout.ROOT) -> list[str]:
+    """Where the rows no longer hold a head that a page under `results/public/` printed: the newest
+    rows were removed or the chain was rewritten, which `verify` cannot see. Later rows are fine."""
+    problems: list[str] = []
+    for page in sorted((root / "results" / "public").glob("*.md")):
+        for count, prefix in HEAD.findall(page.read_text()):
+            n = int(count)
+            if len(rows) < n:
+                problems.append(f"{page.name}: published {n} rows, the registry has {len(rows)}")
+            elif not str(rows[n - 1].get("hash", "")).startswith(prefix):
+                problems.append(f"{page.name}: row {n} no longer has the hash it published")
     return problems
 
 
@@ -642,7 +666,7 @@ def retro(root: Path = layout.ROOT) -> list[dict[str, Any]]:
 
 
 def audit(root: Path = layout.ROOT) -> list[str]:
-    """Problems: a broken chain, or a candidate study file no row covers."""
+    """Problems: a broken chain, a lost published head, or a candidate study file no row covers."""
     rows = read(root)
     covered = _covered(rows, root)
     orphans = [
@@ -651,4 +675,4 @@ def audit(root: Path = layout.ROOT) -> list[str]:
         if rel(p, root) not in covered
         and any("trial_id" in r for r in read_jsonl(p, skip_bad=True))
     ]
-    return [*verify(rows), *orphans]
+    return [*verify(rows), *verify_published(rows, root), *orphans]
