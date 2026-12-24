@@ -17,6 +17,8 @@ commands for campaigns, scoring, the gate and the tests.
 `results/public/FINALS.md` (which local model got which job) from the scored result files;
 `tests/test_public_finals.py` recomputes its intervals and, with the private results present, its text.
 
+**M10 `explain_failure` (closed 2026-12-24, did not pass; `plans/EXPLAIN_FAILURE.md`, exploratory).** Can a local model tell the owner why a job failed, from its log alone? qwen3.8:27b-32k on 70 invented logs: 64 correct [0.825, 0.960] against a lower bound of 0.90; false reassurance 0 of 50 [0.000, 0.071]; no flips over 3 repeats. Nothing is routed, built or scheduled on it.
+
 **Renamed 2026-10-03:** `AIModels/agent-testing/` is now `AIModels/pruvera/` (`plans/RENAME_TO_PRUVERA.md`). Records, dated findings and history keep the old path; `layout.artifact_dir` resolves it.
 
 ### Status 2026-10-13 (the header of the old PLAN.md)
