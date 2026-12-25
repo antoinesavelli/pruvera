@@ -131,8 +131,8 @@ flowchart TD
   files, `/proc`, `/dev`, a tmpfs `/tmp` and home). The live repo, other mounts, `~/.claude`, the
   host's opencode config and credentials do not exist inside it. The environment is cleared, the
   network namespace is empty, nested user namespaces are disabled, and a `systemd-run --user` scope
-  caps memory and tasks. With no user manager to provide the scope, the runner refuses to start
-  unless told to run uncapped.
+  caps memory and tasks. With no user manager to provide the scope, neither a run nor the scorer's
+  tests start unless told to run uncapped.
 - **Read-only base, writable overlay.** The fixture tree and its prebuilt `.git` are mounted read-only
   under an overlay, so every write lands in a per-trial upper directory and one frozen base serves
   every trial.

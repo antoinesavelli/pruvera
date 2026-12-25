@@ -18,7 +18,7 @@ import pytest
 
 pytest.importorskip("yaml")
 
-from bench import preflight, registry, runner, stats  # noqa: E402
+from bench import preflight, registry, runner, sandbox, stats  # noqa: E402
 from bench.research import open_grade, open_judge, open_questions, open_screen, screen  # noqa: E402
 
 GIB = 2**30
@@ -282,7 +282,7 @@ def test_the_guards_run_in_the_screens_order_and_the_lock_comes_before_the_regis
     monkeypatch.setattr(open_screen, "load_split", noted("questions", real["load"]))
     monkeypatch.setattr(preflight, "wait_clear", noted("wait_clear", lambda *_a, **_k: []))
     monkeypatch.setattr(runner, "check_fixture", noted("check_fixture", lambda _fx: None))
-    monkeypatch.setattr(runner, "require_caps", noted("require_caps", lambda: None))
+    monkeypatch.setattr(sandbox, "require_caps", noted("require_caps", lambda: None))
     monkeypatch.setattr(runner, "require_agent_tools", noted("tools", lambda _a: None))
     monkeypatch.setattr(runner, "run_trial", noted("trial", fake))
     go(tmp_path, profile="clean+v", experiment="exp-1")

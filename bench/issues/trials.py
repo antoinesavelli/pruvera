@@ -491,7 +491,11 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     elif args.cmd == "score":
         out = args.results.with_suffix(".scored.jsonl")
-        print(score_file(args.results, args.profile, out))
+        try:
+            print(score_file(args.results, args.profile, out))
+        except sandbox.CapsError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 2
     elif args.cmd == "rate":
         print(json.dumps(rate_difficulty(args.scored, args.write), indent=1, sort_keys=True))
     else:
