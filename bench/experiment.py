@@ -37,6 +37,7 @@ GRADING = (
         f"bench/issues/{m}.py"
         for m in ("score", "trials", "restore", "attempts", "check", "schema")
     ),
+    "bench/negation.py",
     "bench/gate.py",
     "bench/stats.py",
 )

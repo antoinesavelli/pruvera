@@ -96,6 +96,7 @@ def test_argv_overlay_over_base(spec: Spec) -> None:
     assert i < j
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="os.memfd_create is Linux-only")
 def test_the_launch_hands_bwrap_its_options_through_an_fd_not_the_argv(
     spec: Spec, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -201,7 +202,8 @@ def test_host_filesystem_is_absent(spec: Spec) -> None:
     disk = Path(sandbox.WORKDIR).parent
     real = ["AIModels", "system-library", "harness", "trading", "archive", "ParamoLLC"]
     probes = [f"{disk}/{d}" for d in real]
-    probes += ["/mnt/Media", "/root", "/media", home, f"{home}/.config/opencode"]
+    probes += [str(p) for p in Path("/mnt").glob("*") if p not in (disk, *disk.parents)]
+    probes += ["/root", "/media", home, f"{home}/.config/opencode"]
     probes += [f"{home}/.config/pruvera"]
     probes += [paths.PATHS.data_root, paths.PATHS.archive_root, paths.PATHS.opencode_global]
     probes += list(paths.PATHS.reference_overlays)

@@ -56,6 +56,7 @@ addopts = "-p no:cacheprovider"
 
 [tool.mypy]
 python_version = "3.12"
+platform = "linux"  # the sandbox is Linux-only, so check it as Linux on any machine
 strict = true
 packages = ["bench"]
 

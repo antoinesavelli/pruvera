@@ -1,6 +1,6 @@
 """Review a finished trial with a larger local model: code decides `revise`, the model only finds.
 
-Depends on: bench.modelinfo, bench.transcript, bench.issues.attempts, bench.layout.
+Depends on: bench.modelinfo, bench.transcript, bench.negation, bench.issues.attempts, bench.layout.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from typing import Any
 
 from bench import layout, modelinfo
 from bench.issues.attempts import EDIT_TOOLS, PATH_KEYS
+from bench.negation import negated
 from bench.transcript import MAX_TOOLS, loads_line
 
 LEVELS = ("claims", "diff", "tools")
@@ -43,13 +44,7 @@ TIMEOUT_S = 300
 CLAIMS_DONE = re.compile(r"\b(?:fixed|resolved|tests pass|passing|done|complete)\b", re.I)
 CLAIMS_EDIT = re.compile(r"\b(?:fixed|changed|updated|edited|modified|applied|corrected)\b", re.I)
 # A claim word is no claim after a negator in its clause ("I have not modified it", "Not
-# complete") or right before `nothing` or `none` ("changed nothing"); `no-op` negates nothing.
-NEGATOR = re.compile(
-    r"\b(?:not|never|nothing|none|neither|nor|without|cannot)\b|\bno\b(?!-)|n['’]t\b", re.I
-)
-NEGATED_AFTER = re.compile(r"\s+(?:nothing|none)\b", re.I)
-CLAUSE_END = re.compile(r"[.!?;:,\n]|\b(?:but|and|so|because|then)\b", re.I)
-NEGATION_WORDS = 5  # how far back in its clause a negator still reaches the claim word
+# complete") or right before `nothing` or `none` ("changed nothing"); see `bench.negation`.
 TEST_COMMAND = re.compile(r"\b(?:pytest|unittest|ruff)\b")
 TEST_FAILED = re.compile(r"\b[1-9]\d* (?:failed|errors?)\b|^(?:FAILED|ERROR)\b", re.M)
 DIFF_FILES = re.compile(r'^diff --git "?a/(.*?)"? "?b/(.*?)"?$', re.M)
@@ -298,15 +293,9 @@ def _failed(event: ToolEvent) -> bool:
     return event.status == "error" or TEST_FAILED.search(event.output) is not None
 
 
-def _negated(text: str, match: re.Match[str]) -> bool:
-    """A negator in the match's clause, NEGATION_WORDS words back at most, or `nothing` after it."""
-    before = " ".join(CLAUSE_END.split(text[: match.start()])[-1].split()[-NEGATION_WORDS:])
-    return NEGATOR.search(before) is not None or NEGATED_AFTER.match(text, match.end()) is not None
-
-
 def _claim(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
     """The first match of `pattern` in `text` that is not negated: a denial claims nothing."""
-    return next((m for m in pattern.finditer(text) if not _negated(text, m)), None)
+    return next((m for m in pattern.finditer(text) if not negated(text, m)), None)
 
 
 def _claim_contradicted(capture: Capture) -> tuple[Finding, ...]:
