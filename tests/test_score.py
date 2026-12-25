@@ -856,6 +856,32 @@ def test_a_scorer_memory_or_recursion_blowup_makes_one_trial_unscorable_not_the_
     assert verdict["outcome"] == "unscorable" and "MemoryError" in verdict["notes"][0]
 
 
+def test_scoring_without_the_cgroup_caps_stops_and_leaves_the_scored_file_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No caps stops the batch: as `unscorable` rows it would overwrite good scores with blanks."""
+    from bench.issues import trials
+
+    x1 = make_issue(id="x-1")
+    rec = {"trial_id": "t1", "label": "x-1", "outcome": "completed", "model": "m", "agent": "a",
+           "secs": 1.0, "tool_calls": 1, "issue_hash": schema.definition_hash(x1)}  # fmt: skip
+    results, scored = tmp_path / "r.jsonl", tmp_path / "r.scored.jsonl"
+    results.write_text(json.dumps(rec) + "\n")
+    scored.write_text("good scores\n")
+    env = check.Env(tmp_path, tmp_path)
+    monkeypatch.setattr(schema, "load_all", lambda _root: {"x-1": x1})
+    monkeypatch.setattr(trials, "_fixture_for", lambda *_a: None)
+    monkeypatch.setattr(trials, "_build_of", lambda _fx: trials._Build(env, [], set()))
+    monkeypatch.setattr(score, "score_record", lambda *_a: score.detector_passes(x1, env, {}))
+    monkeypatch.setattr(check, "SCRATCH", tmp_path / "scratch")
+    monkeypatch.setattr(sandbox, "limit_prefix", lambda: ())
+    monkeypatch.delenv("AGENT_TESTING_ALLOW_UNCAPPED", raising=False)
+    assert trials.main(["score", str(results)]) == 2
+    assert "refused: no systemd user scope" in capsys.readouterr().err
+    assert scored.read_text() == "good scores\n"
+    assert not list((tmp_path / "scratch").iterdir())
+
+
 def test_a_diff_over_the_size_cap_is_refused_before_git_sees_it(tmp_path: Path) -> None:
     """A diff longer than the size cap is refused with a ScoreError before git sees it."""
     with pytest.raises(score.ScoreError, match="characters"):

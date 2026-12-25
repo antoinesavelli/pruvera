@@ -16,7 +16,7 @@ import pytest
 
 pytest.importorskip("yaml")
 
-from bench import experiment, modelinfo, preflight, registry, runner, stats  # noqa: E402
+from bench import experiment, modelinfo, preflight, registry, runner, sandbox, stats  # noqa: E402
 from bench.research import Question, grade, oracles, screen, screen_report  # noqa: E402
 from tests.helpers import spec as _spec  # noqa: E402
 from tests.test_research_oracles import build  # noqa: E402
@@ -527,7 +527,7 @@ def test_a_registered_run_checks_then_locks_then_authorizes_then_writes_then_run
     monkeypatch.setattr(screen, "raw_sizes", noted("raw_sizes", raw))
     monkeypatch.setattr(preflight, "wait_clear", noted("wait_clear", clear))
     monkeypatch.setattr(runner, "check_fixture", noted("check_fixture", drift))
-    monkeypatch.setattr(runner, "require_caps", noted("require_caps", runner.require_caps))
+    monkeypatch.setattr(sandbox, "require_caps", noted("require_caps", sandbox.require_caps))
     monkeypatch.setattr(
         runner, "require_agent_tools", noted("require_agent_tools", runner.require_agent_tools)
     )

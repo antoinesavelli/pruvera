@@ -22,8 +22,9 @@ question-clustered interval over every scored trial, a missing answer counting 0
 and excluded trials, the trials whose context filled, and the O2 bar of
 `plans/RESEARCH_OPEN_SCREEN.md` as PASS or FAIL.
 A trial with no usable judgment is listed as unjudged and never scored. No question text is shown.
-Depends on: bench.{layout,jsonl,preflight,runner,stats}, bench.rag.experiment (transcript reading),
-bench.research.{screen,screen_report,open_grade,open_judge,open_questions}; a built fixture.
+Depends on: bench.{layout,jsonl,preflight,runner,sandbox,stats}, bench.rag.experiment (transcript
+reading), bench.research.{screen,screen_report,open_grade,open_judge,open_questions}; a built
+fixture.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from bench import layout, preflight, runner, stats
+from bench import layout, preflight, runner, sandbox, stats
 from bench.jsonl import read_jsonl
 from bench.rag.experiment import read_transcript
 from bench.research import open_grade, open_judge, open_questions, screen, screen_report
@@ -237,7 +238,7 @@ def run(
         _checks(out, doc, profile, experiment)  # another session may have written
         screen._clear(wait, force)
         runner.check_fixture(fx)
-        runner.require_caps()
+        sandbox.require_caps()
         runner.require_agent_tools(None)
         experiment = screen._authorize(experiment, profile, out)
         write_bound(out, doc)

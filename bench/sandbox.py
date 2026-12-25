@@ -49,6 +49,11 @@ class SandboxError(RuntimeError):
     """The sandbox cannot be built or a precondition failed."""
 
 
+class CapsError(RuntimeError):
+    """This host cannot cap memory, tasks and CPU, so nothing may start. Not a `SandboxError`:
+    the scorer turns those into `unscorable` rows, and this must stop the whole batch."""
+
+
 @dataclass(frozen=True)
 class Spec:
     """Everything one trial needs; the caller creates upper/work/xdg empty on the trial's disk."""
@@ -205,7 +210,7 @@ def limit_prefix() -> tuple[str, ...]:
     prefix = _scope_prefix()
     if not prefix:
         print(
-            "warning: no systemd user scope: trials run WITHOUT memory, task or CPU caps",
+            "warning: no systemd user scope: commands would run WITHOUT memory, task or CPU caps",
             file=sys.stderr,
         )
     return prefix
@@ -224,6 +229,18 @@ def _scope_prefix() -> tuple[str, ...]:
         [*prefix, "true"], capture_output=True, check=False, timeout=30, env=_host_env()
     )
     return prefix if probe.returncode == 0 else ()
+
+
+ALLOW_UNCAPPED = "AGENT_TESTING_ALLOW_UNCAPPED"
+
+
+def require_caps() -> None:
+    """CapsError on a host without the memory, task and CPU caps, unless told to run anyway."""
+    if not limit_prefix() and os.environ.get(ALLOW_UNCAPPED) != "1":
+        raise CapsError(
+            "no systemd user scope: model-written code would run without memory, task and CPU caps "
+            f"(set {ALLOW_UNCAPPED}=1 to run uncapped anyway)"
+        )
 
 
 def upper_exceeds(
@@ -356,8 +373,9 @@ def _start(spec: Spec, cmd: Sequence[str], sock: Path | None) -> subprocess.Pope
 
 
 def _require_tools(spec: Spec) -> None:
-    """bwrap always, and socat when the Ollama bridge is wanted: without it the agent would run
-    with no inference endpoint and its record would read as the agent's failure."""
+    """The caps and bwrap always, and socat when the Ollama bridge is wanted: without it the agent
+    would run with no inference endpoint and its record would read as the agent's failure."""
+    require_caps()  # first: a missing tool is a `SandboxError`, which the scorer does not stop on
     if shutil.which("bwrap", path=HOST_PATH) is None:
         raise SandboxError("bwrap not found")
     if spec.net == "ollama" and shutil.which("socat", path=HOST_PATH) is None:

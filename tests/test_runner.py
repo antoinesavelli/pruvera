@@ -749,21 +749,6 @@ def test_a_newline_free_flood_on_stdout_is_dropped_not_held(
     assert rec["outcome"] == "completed" and rec["events"] == 2
 
 
-def test_a_trial_without_the_cgroup_caps_is_refused_unless_explicitly_allowed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Running without cgroup caps raises SandboxError unless the uncapped override is set."""
-    monkeypatch.setattr(sandbox, "limit_prefix", lambda: ())
-    monkeypatch.delenv(runner.ALLOW_UNCAPPED, raising=False)
-    with pytest.raises(sandbox.SandboxError, match="without memory, task and CPU caps"):
-        runner.require_caps()
-    monkeypatch.setenv(runner.ALLOW_UNCAPPED, "1")
-    runner.require_caps()
-    monkeypatch.setattr(sandbox, "limit_prefix", lambda: ("systemd-run",))
-    monkeypatch.delenv(runner.ALLOW_UNCAPPED)
-    runner.require_caps()
-
-
 def test_a_trial_directory_on_another_filesystem_gets_a_copy_not_a_crash(
     fx: runner.Fixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

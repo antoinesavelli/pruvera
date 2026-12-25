@@ -505,6 +505,26 @@ def test_limit_prefix_caps_memory_and_tasks_or_is_empty(
     assert "MemorySwapMax=0" in prefix
 
 
+def test_a_command_without_the_cgroup_caps_is_refused_unless_explicitly_allowed(
+    spec: Spec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without caps nothing starts, whoever asks (a trial, the scorer), unless the override is 1."""
+    monkeypatch.setattr(sandbox, "_start", lambda *_a: pytest.fail("a command was started"))
+    monkeypatch.setattr(shutil, "which", lambda _n, **_kw: None)  # no bwrap: still CapsError
+    monkeypatch.setattr(sandbox, "limit_prefix", lambda: ())
+    monkeypatch.delenv(sandbox.ALLOW_UNCAPPED, raising=False)
+    with pytest.raises(sandbox.CapsError, match="without memory, task and CPU caps"):
+        sandbox.run(spec, ["true"])
+    with pytest.raises(sandbox.CapsError), sandbox.popen(spec, ["true"]):
+        pass
+    monkeypatch.setattr(shutil, "which", lambda _n, **_kw: "/usr/bin/tool")
+    monkeypatch.setenv(sandbox.ALLOW_UNCAPPED, "1")
+    sandbox._require_tools(spec)
+    monkeypatch.setattr(sandbox, "limit_prefix", lambda: ("systemd-run",))
+    monkeypatch.delenv(sandbox.ALLOW_UNCAPPED)
+    sandbox._require_tools(spec)
+
+
 def test_the_host_side_environment_carries_only_what_systemd_run_needs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
