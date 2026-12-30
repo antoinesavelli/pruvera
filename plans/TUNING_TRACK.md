@@ -33,7 +33,7 @@ label, so its `wrong` counts as `silent_wrong` and `no_answer` as a visible fail
 
 | Route | Requires |
 |---|---|
-| Efficiency | Efficiency ratio at least 1.10, and the quality rule below |
+| Efficiency | Efficiency ratio at least 1.10, the median issue at least 1.10 times as fast, faster on clearly most issues (two-sided sign test p under 0.10), and the quality rule below. The case-by-case part is decision 68 (2026-12-30) |
 | Quality | Net gain of at least 2 issues, and median paired agent time no more than 10% slower |
 
 | Modes | Fresh issues | Quality rule | Can miss (rough 95% bound) |
@@ -138,9 +138,8 @@ efficiency alone (ratio 1.149, no changed outcome), and the 64k arm medians rang
   whether the track detects a real gain is still unshown, and M2 is where it gets tested.
 - The 2-issue bar stands. The A/A swing was 0, but near the ceiling, so an A/A on M2 comes before trusting a +2.
 - M5 cannot test efficiency (arm-median noise 0.74 s against the 0.4 s that 10% allows); the efficiency route waits for M2.
-- Open, the owner's call: the efficiency ratio uses the two arms' unpaired medians (`bench/tuning/verdict.py`
-  `_efficiency_ratio`), while the paired time ratio stayed at 1.000 in the same-order A/A; a paired form would change
-  `bench/` and the promotion rule.
+- Left open then: the efficiency ratio uses the two arms' unpaired medians, while the paired time ratio stayed at 1.000 in
+  the same-order A/A. Settled 2026-12-30 (decision 68): the route also needs the speed-up case by case.
 
 ### Phase 2: floor for the tournament
 

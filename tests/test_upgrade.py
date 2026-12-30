@@ -376,6 +376,12 @@ def test_non_inferiority_needs_the_efficiency_ratio() -> None:
     assert j.decisions == ("no_promotion",) and not j.promote
 
 
+def test_non_inferiority_needs_the_speed_case_by_case() -> None:
+    base = [("correct", 60.0)] * 5 + [("correct", 90.0)] * 7
+    cand = [("correct", 60.0)] * 7 + [("correct", 90.0)] * 5  # ratio 1.5, 2 of 12 issues faster
+    assert not _verdict_judgement(base, cand).promote
+
+
 def test_a_digest_refresh_needs_only_the_bar_no_loss_and_no_added_silent_wrong() -> None:
     tie = _verdict_judgement(ALL_RIGHT, ALL_RIGHT, kind="digest")
     assert tie.decisions == ("no_promotion",) and tie.route == "digest refresh"

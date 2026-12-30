@@ -87,6 +87,35 @@ def test_efficiency_route_alone() -> None:
     assert (v.decision, v.routes) == ("promote", ("efficiency",))
 
 
+def test_a_faster_median_without_faster_cases_is_no_efficiency_win() -> None:
+    """An unchanged model run twice won in this shape: the two arms' medians fall on different
+    issues, so the ratio is 1.5 while the typical issue is no faster (review round 10, U8)."""
+    base = _arm(12, t={i: (10.0 if i < 5 else 30.0) for i in range(12)})
+    cand = _arm(12, t={i: (10.0 if i < 5 else 20.0 if i < 7 else 30.0) for i in range(12)})
+    v = decide(base, cand, "M4")
+    assert v.efficiency_ratio >= 1.10 and v.time_ratio == 1.0 and v.faster == 2
+    assert (v.decision, v.routes) == ("no_promotion", ())
+
+
+def test_a_faster_median_case_must_be_faster_on_clearly_most_cases() -> None:
+    """9 of 12 faster issues come by chance 7% of the time, 10 of 12 only 2%."""
+    for wins, routes in ((9, ()), (10, ("efficiency",))):
+        cand = _arm(12, t={i: (5.0 if i < wins else 10.5) for i in range(12)})
+        v = decide(_arm(12), cand, "M4")
+        assert v.efficiency_ratio == pytest.approx(2.0) and v.time_ratio == 0.5
+        assert (v.faster, v.routes) == (wins, routes)
+        assert f"faster on {wins} of 12" in verdict.report(v)
+
+
+def test_the_median_case_must_be_ten_percent_faster_too() -> None:
+    """Faster on every issue, but by 2% on the typical one, while the arm medians are 20% apart."""
+    base = _arm(12, t={i: (10.0 if i < 5 else 12.0 if i < 7 else 13.0) for i in range(12)})
+    cand = _arm(12, t={i: (9.8 if i < 5 else 9.9 if i < 7 else 12.75) for i in range(12)})
+    v = decide(base, cand, "M4")
+    assert v.efficiency_ratio >= 1.10 and v.faster == 12 and 1 / v.time_ratio < 1.10
+    assert v.routes == ()
+
+
 def test_quality_route_alone() -> None:
     v = decide(_arm(over=_bad(0, 1)), _arm(), "M5")  # net +2, equal time, efficiency 1.07
     assert (v.decision, v.routes) == ("promote", ("quality",))
@@ -668,7 +697,7 @@ def test_main_prints_the_verdict_with_memory_and_exits_zero(
     argv = ["--mode", "M5", "--baseline", str(a), "--candidate", str(b)]
     assert verdict.main(argv) == 0
     out = capsys.readouterr().out
-    assert "Decision: promote by efficiency and quality" in out
+    assert "Decision: promote by quality\n" in out  # all right against all wrong, at equal speed
     assert "silent_wrong 30; visible failures 0" in out
     assert "correct 30/30 (Wilson" in out
     assert "gpu column {'100% GPU': 30}; disk bytes {'m-64k': 123}" in out

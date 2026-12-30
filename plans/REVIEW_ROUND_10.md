@@ -158,4 +158,5 @@ second disk in the same machine, and every file compared. From the same day it i
 cloud copy (decision 67). `bench.retention --apply` removed 101 old overlays, and two left by a
 reviewer went too; the 65 of them with no saved artifact were packed beside the backup first. 13 finished worktrees were removed, and their branches kept.
 
-**Not fixed, the owner's call:** G2 (decision 66 already took the job off the passed list), U8 and R2.
+**Not fixed, the owner's call:** G2 (decision 66 already took the job off the passed list) and R2. U8 was measured and
+fixed on 2026-12-30 (decision 68).

@@ -20,8 +20,9 @@ most twice); an arm with a cell still flagged is not judged (`cycle._judge`), in
 `bench.tuning.overflow` is run and saved. M3 has no exploratory screen of at least 12 fresh issues
 (what the verdict needs for an authored mode), so it is reported, never tested.
 A promotion takes one of three routes (decision 53, `Judgement.route`): quality (the verdict's
-quality route), non-inferiority (no net loss and the verdict's efficiency route), or, for a digest
-refresh of the routed tag, a digest refresh (no net loss, no added `silent_wrong`, no lost trial);
+quality route), non-inferiority (no net loss and the verdict's efficiency route: 10% faster overall
+and case by case, decision 68), or, for a digest refresh of the routed tag, a digest refresh (no net
+loss, no added `silent_wrong`, no lost trial);
 each also needs the mode's bar.
 Depends on: bench.{jsonl,layout,registry,stats}, bench.issues.{schema,trials},
 bench.research.{oracles,screen,screen_report}, bench.tuning.{clean,overflow,verdict},
@@ -107,8 +108,9 @@ class Judgement:
     def route(self) -> str:
         """The route a promotion takes, or "" (decision 53). Each needs the bar and no lost peer
         work. quality: every verdict promotes by the quality route. non-inferiority: every verdict
-        promotes (so the efficiency route, ratio at least 1.10, or quality) with no net loss. digest
-        refresh (the same tag, a new digest): no net loss, no added silent_wrong, no lost trial."""
+        promotes (so the efficiency route, 1.10 overall and case by case, or quality) with no net
+        loss. digest refresh (the same tag, a new digest): no net loss, no added silent_wrong, no
+        lost trial."""
         verdicts = list(zip(self.decisions, self.routes, self.net, strict=True))
         if not self.bar or self.peer_lost or not verdicts:
             return ""
@@ -185,9 +187,10 @@ def spec_text(a: Arm, cycle: str) -> str:
         f"challenger-against-incumbent test in {a.mode}. Promoted only if the challenger clears "
         "the mode's bar and bench.tuning.verdict returns promote by the quality route, or by the "
         "non-inferiority route (no net loss, no added silent_wrong, efficiency ratio at least "
-        "1.10), or, for a digest refresh of the routed tag, shows no net loss, no added "
-        "silent_wrong and no lost trial; otherwise recorded, not promoted. Exploratory: no "
-        "holdout issue, no holdout look."
+        "1.10, and at least 1.10 times as fast on the median issue and faster on clearly most "
+        "issues, two-sided sign test p under 0.10), or, for a digest refresh of the routed tag, "
+        "shows no net loss, no added silent_wrong and no lost trial; otherwise recorded, not "
+        "promoted. Exploratory: no holdout issue, no holdout look."
     )
     lines = [f'id = "{a.study}"', f'question = "{q}"', 'kind = "exploratory"']
     if a.mode == "M5":

@@ -101,8 +101,8 @@ allowlisted family) is **promoted** in a mode only if it clears the mode's bar a
 1. **Quality** (decision 52): every verdict is `promote` by the quality route (net gain of at least 2 issues, median
    paired time no more than 10% slower, no added `silent_wrong`).
 2. **Non-inferiority** (decision 53): every verdict is `promote` (by the efficiency route, ratio of correct rate over
-   median agent time at least 1.10, or by the quality route; either way no added `silent_wrong` and no lost trial)
-   and no verdict has a net loss (net at least 0, stricter than M5's own loss limit of 1).
+   median agent time at least 1.10 and, since decision 68, the median issue at least 1.10 times as fast and clearly
+   most issues faster; or by the quality route; either way no added `silent_wrong` and no lost trial) and no verdict has a net loss (net at least 0, stricter than M5's own loss limit of 1).
 3. **Digest refresh** (decision 53), only for a changed digest of the routed tag: no verdict has a net loss, an added
    `silent_wrong` or a lost trial (an excluded or unpaired one). A tie promotes. An arm with an unclean trial is not
    judged at all; it is tested again next cycle.
@@ -162,7 +162,7 @@ pager (Telegram and the dashboard). No new outward channel.
 | Only allowlisted families are probed; size, origin and decided candidates are dropped; untestable modes are reported, not tested | `test_only_allowlisted_families_are_probed_and_new_versions_and_digests_are_found`, `test_the_plan_drops_oversize_and_decided_candidates_and_never_tests_an_untestable_mode` |
 | Exploratory specs only; a holdout-planting profile is refused | `test_specs_are_exploratory_and_a_holdout_profile_is_refused` |
 | A new version's tie, or a speed edge with a net loss, is not a promotion | `test_a_tie_or_a_speed_only_edge_with_a_net_loss_is_not_a_promotion`, `test_a_tie_is_recorded_and_reported_and_routes_nothing` |
-| Non-inferiority needs the bar, no net loss, no added `silent_wrong` and the efficiency ratio; a digest refresh needs the first three and no lost trial; one lost peer's work blocks (decision 53) | `test_non_inferiority_promotes_a_new_version_with_no_loss_and_the_efficiency_route`, `test_non_inferiority_needs_the_bar`, `test_non_inferiority_needs_no_net_loss`, `test_non_inferiority_needs_no_added_silent_wrong`, `test_non_inferiority_needs_the_efficiency_ratio`, `test_a_digest_refresh_needs_only_the_bar_no_loss_and_no_added_silent_wrong`, `test_one_lost_peer_work_blocks_every_route` |
+| Non-inferiority needs the bar, no net loss, no added `silent_wrong` and the efficiency ratio, case by case too (decision 68); a digest refresh needs the first three and no lost trial; one lost peer's work blocks (decision 53) | `test_non_inferiority_promotes_a_new_version_with_no_loss_and_the_efficiency_route`, `test_non_inferiority_needs_the_bar`, `test_non_inferiority_needs_no_net_loss`, `test_non_inferiority_needs_no_added_silent_wrong`, `test_non_inferiority_needs_the_efficiency_ratio`, `test_non_inferiority_needs_the_speed_case_by_case`, `test_a_digest_refresh_needs_only_the_bar_no_loss_and_no_added_silent_wrong`, `test_one_lost_peer_work_blocks_every_route` |
 | M4's arms run under one git agent permission block | `test_m4_arms_must_run_under_one_git_agent_permission_block` |
 | The M1 and M4 loaders (byte_exact; scoped, with swept and peer_lost silent; faults lost) | `test_the_m1_grade_is_byte_exact_and_a_green_test_without_it_is_silent_wrong`, `test_the_m4_loader_counts_scoped_correct_swept_and_peer_lost_silent_and_a_fault_lost` |
 | The commit holds only the service's hunks | `test_a_commit_holds_only_its_own_change_and_leaves_peers_work_as_it_was` |
