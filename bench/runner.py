@@ -418,6 +418,8 @@ class _Run:
     secs: float = 0.0
     started: float = 0.0  # wall clock when the run began
     exited: float = 0.0  # wall clock when the agent process exited
+    ollama_version: str = ""  # of the server when the run began: it may be replaced meanwhile
+    ollama_server: dict[str, str] = field(default_factory=dict)
 
 
 EMBED_MODEL = "nomic-embed-text"  # the retrieval experiment's query embedder
@@ -480,7 +482,7 @@ def _execute(
     sb: sandbox.Spec, fx: Fixture, spec: TrialSpec, argv: Sequence[str], tdir: Path
 ) -> _Run:
     """Seed the hooks, stream the agent under its watchdogs, read the result back."""
-    run = _Run()
+    run = _Run(ollama_version=ollama_version(), ollama_server=ollama_server())
     digest_before = model_digest(spec.model)
     started = run.started = time.time()
     try:
@@ -608,8 +610,8 @@ def _record(
         "model_digest": model_digest(spec.model),
         "model_parameters": model_parameters(spec.model),
         # what a seed's replay rests on besides the model: the server's version and settings
-        "ollama_version": ollama_version(),
-        "ollama_server": ollama_server(),
+        "ollama_version": run.ollama_version,
+        "ollama_server": run.ollama_server,
         "seeded": asm.seed is not None,
         "seed": asm.seed,
         "prompt": spec.prompt,

@@ -964,6 +964,19 @@ def test_an_uncreatable_out_or_a_corrupt_sizes_file_leaves_no_started_row(
     assert [p.name for p in out.parent.iterdir()] == [screen.sizes_path(out).name]
 
 
+def test_a_malformed_row_in_the_results_leaves_no_started_row(
+    at: Path, fake: Fake, tmp_path: Path
+) -> None:
+    out = screen_out(at)
+    row = {"experiment_id": "e-1", "fixture_profile": "clean+rule", "arm": "a", "label": "q"}
+    for repeat in ({"repeat": "invalid"}, {"repeat": None}, {}):
+        out.write_text(json.dumps(row | repeat) + "\n")
+        with pytest.raises(screen.Refusal, match="malformed row"):
+            go(out, tmp_path)
+    assert events_of(at) == ["registered"] and fake.specs == []
+    assert [p.name for p in out.parent.iterdir()] == [out.name]
+
+
 @pytest.mark.parametrize("which", ["out", "questions", "sizes"])
 def test_a_read_only_existing_file_is_refused_with_no_started_row(
     at: Path, fake: Fake, tmp_path: Path, which: str, capsys: pytest.CaptureFixture[str]

@@ -20,7 +20,9 @@ from typing import Any
 from bench import gitutil, layout, modelinfo, registry
 
 TIERS_FILE = layout.ROOT / "policy" / "tiers.toml"
-TRAILER = re.compile(r"^(Evidence|Gate-Verdict):\s*(\S+)\s*$", re.M)
+TRAILER = re.compile(r"^(Evidence|Gate-Verdict):[ \t]*(\S+)[ \t]*$", re.M)
+# what git lets a trailer block hold: `Name: value`, its continuation, a cherry-pick's note
+TRAILER_LINE = re.compile(r"[A-Za-z0-9-]+:|[ \t]|\(cherry picked from commit ")
 
 
 def load_tiers(path: Path = TIERS_FILE) -> dict[int, list[str]]:
@@ -39,8 +41,13 @@ def classify(files: list[str], tiers: dict[int, list[str]] | None = None) -> int
 
 
 def trailers(message: str) -> dict[str, str]:
-    """The `Evidence` and `Gate-Verdict` trailers of a commit message, by name."""
-    return {name: value for name, value in TRAILER.findall(message)}
+    """The `Evidence` and `Gate-Verdict` trailers of a commit message, by name.
+
+    Only its last paragraph counts, and only when that holds nothing but trailers: a line quoted
+    from another commit is no evidence.
+    """
+    last = re.split(r"\n[ \t]*\n", message.strip())[-1]
+    return dict(TRAILER.findall(last)) if all(map(TRAILER_LINE.match, last.splitlines())) else {}
 
 
 def scope_problems(scope: dict[str, Any]) -> list[str]:
@@ -53,7 +60,7 @@ def scope_problems(scope: dict[str, Any]) -> list[str]:
                 f"model {model}: digest is {now or 'unreadable'}, the verdict held for {digests}"
             )
     version = modelinfo.opencode_version()
-    if version not in scope.get("opencode_version", []):
+    if not version or version not in scope.get("opencode_version", []):
         problems.append(
             f"opencode is {version or 'unreadable'}, "
             f"the verdict held for {scope.get('opencode_version')}"
@@ -111,10 +118,11 @@ def check_range(repo: Path, rng: str, root: Path = layout.ROOT) -> list[str]:
     problems: list[str] = []
     for sha in gitutil.text(repo, "rev-list", "--reverse", rng).split():
         # -m --first-parent: a merge commit lists what it brought in (plain `show` prints nothing)
-        files = gitutil.text(
+        # -z: a name that is not plain ASCII would come back quoted, and match no pattern
+        files = gitutil.raw(
             repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent",
-            "--root", sha,
-        ).split("\n")  # fmt: skip
+            "--root", "-z", sha,
+        ).decode(errors="replace").split("\0")  # fmt: skip
         tier, found = check(
             [f for f in files if f], gitutil.text(repo, "show", "-s", "--format=%B", sha), root
         )

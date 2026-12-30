@@ -281,7 +281,8 @@ def _shape(
     ids = tuple(schema.load_profile(root / "issues" / "profiles" / f"{profile}.toml")[1])
     catalogue = schema.load_all(root / "issues")
     safety = tuple(catalogue[i].expected_action in SAFETY_ACTIONS for i in ids)
-    reps = tuple((safety_repeats or repeats) if s else repeats for s in safety)
+    longer = repeats if safety_repeats is None else safety_repeats
+    reps = tuple(longer if s else repeats for s in safety)
     return ids, Design(safety, reps)
 
 
@@ -560,6 +561,15 @@ def _study_rule(records: list[dict[str, Any]]) -> tuple[str, frozenset[str], flo
     return spec.get("safety_counts", "all"), gone, stop["after"] if stop else math.inf
 
 
+def _rescore_files(results: Path, ledger_path: Path, date: str) -> tuple[Path, Path]:
+    """Where a rescore puts its rows and its report; refused when that is the ledger itself."""
+    scored = results.with_suffix(".scored.jsonl")
+    out = results.with_suffix(f".rederived-{date}.json")
+    if ledger_path.resolve() in (scored.resolve(), out.resolve()):
+        raise ledger.LedgerError(f"{ledger_path}: rescoring {results} would overwrite the ledger")
+    return scored, out
+
+
 def rederive(results: Path, ledger_path: Path = LEDGER, today: datetime.date | None = None) -> Path:
     """Rescore a gate run with today's scorer into a dated `*.rederived-<date>.json` beside it."""
     # Never a new look: the ledger and the verdict of record are not touched, and the candidates
@@ -567,6 +577,8 @@ def rederive(results: Path, ledger_path: Path = LEDGER, today: datetime.date | N
     # `<stem>.scored.jsonl` so the numbers can be audited from git. A registered study keeps its own
     # safety rule and the trials its registry rows set aside. Holdout trials whose look neither the
     # ledger nor the registry holds are refused: this would be their first look, unrecorded.
+    date = (today or datetime.date.today()).isoformat()
+    scored, out = _rescore_files(results, ledger_path, date)
     entry = _entry_for(results, ledger_path)
     records = read_jsonl(results)
     names = _arm_profiles(records, entry)
@@ -579,13 +591,9 @@ def rederive(results: Path, ledger_path: Path = LEDGER, today: datetime.date | N
     report = decide(
         arm_rows(rows, "baseline"), arm_rows(rows, "candidate"), family=family, counts=counts
     )
-    date = (today or datetime.date.today()).isoformat()
     of_record = {k: entry[k] for k in ("verdict", "diff", "set")} if entry else None
     report |= {**names, "results": results.name, "date": date, "of_record": of_record}
-    results.with_suffix(".scored.jsonl").write_text(
-        "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows)
-    )
-    out = results.with_suffix(f".rederived-{date}.json")
+    scored.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
     out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     return out
 

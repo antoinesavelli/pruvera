@@ -545,6 +545,26 @@ def test_the_record_carries_the_ollama_version_and_server_settings(
     assert rec["ollama_version"] == "0.33.1" and rec["ollama_server"] == server
 
 
+def test_the_record_names_the_server_that_was_there_when_the_agent_started(
+    fx: runner.Fixture, tmp_path: Path, cfg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server replaced while the agent ran was recorded as the one that had served it."""
+    now = {"version": "1"}
+    stream = runner._stream_agent
+
+    def replaced(*args: Any) -> None:
+        """Runs the agent, then swaps the server."""
+        stream(*args)
+        now["version"] = "2"
+
+    monkeypatch.setattr(runner, "_stream_agent", replaced)
+    monkeypatch.setattr(runner, "ollama_version", lambda *_a, **_k: now["version"])
+    monkeypatch.setattr(runner, "ollama_server", lambda *_a, **_k: {"host": now["version"]})
+    rec, _ = _run(fx, tmp_path, cfg, f"echo '{EVENT}'")
+    assert now["version"] == "2"
+    assert rec["ollama_version"] == "1" and rec["ollama_server"] == {"host": "1"}
+
+
 # The scripted agent echoes the config it was handed as its one text event.
 SHOW_CONFIG = (
     'esc=$(printf %s "$OPENCODE_CONFIG_CONTENT" | sed \'s/\\\\/\\\\\\\\/g; s/"/\\\\"/g\'); '

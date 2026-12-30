@@ -9,6 +9,7 @@ Depends on: the standard library; a local Ollama, `/proc` and the opencode binar
 from __future__ import annotations
 
 import functools
+import http.client
 import json
 import os
 import socket
@@ -30,6 +31,8 @@ SERVER_SETTINGS = (
     "OLLAMA_NUM_BATCH",
     "OLLAMA_CONTEXT_LENGTH",
 )
+# A reply that cannot be read; one cut off halfway is an HTTPException, which is no OSError.
+_UNREADABLE = (OSError, ValueError, AttributeError, http.client.HTTPException)
 
 
 def _open(request: str | urllib.request.Request, timeout: float) -> Any:
@@ -45,7 +48,7 @@ def model_digest(model: str, port: int = 11434) -> str:
             for entry in json.load(resp).get("models", []):
                 if entry.get("name") in names or entry.get("model") in names:
                     return str(entry.get("digest", ""))
-    except (OSError, ValueError, AttributeError):
+    except _UNREADABLE:
         pass
     return ""
 
@@ -83,7 +86,7 @@ def model_parameters(model: str, port: int = 11434) -> str:
     # sampling settings there are, so they are part of what a record says about the run.
     try:
         reply = post_json("/api/show", {"model": model}, 5, port)
-    except (OSError, ValueError):
+    except _UNREADABLE:
         return ""
     return " ".join(str(reply.get("parameters", "")).split())
 
@@ -93,13 +96,14 @@ def ollama_version(port: int = 11434) -> str:
     try:
         with _open(f"http://127.0.0.1:{port}/api/version", 3) as resp:
             return str(json.load(resp).get("version", ""))
-    except (OSError, ValueError, AttributeError):
+    except _UNREADABLE:
         return ""
 
 
-def _listen_port(ollama_host: str) -> int | None:
-    """The port a server started with this OLLAMA_HOST listens on, by Ollama's defaults, or None."""
-    scheme, sep, rest = ollama_host.strip().partition("://")
+def _listen_port(ollama_host: str) -> int:
+    """The port a server started with this OLLAMA_HOST listens on, by Ollama's own rules: quotes
+    around it are dropped, and a port that is no number up to 65535 means the default."""
+    scheme, sep, rest = ollama_host.strip().strip("\"'").partition("://")
     if not sep:
         scheme, rest = "", scheme
     default = {"http": 80, "https": 443}.get(scheme, 11434)
@@ -109,9 +113,7 @@ def _listen_port(ollama_host: str) -> int | None:
     elif hostport.count(":") > 1:  # a bare IPv6 address carries no port
         hostport = ""
     port = hostport.rpartition(":")[2] if ":" in hostport else ""
-    if not port:
-        return default
-    return int(port) if port.isdigit() else None
+    return int(port) if port.isdecimal() and int(port) <= 65535 else default
 
 
 def _serve_environments(proc: Path) -> list[dict[str, str]]:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import socket
@@ -211,6 +212,18 @@ def test_the_ollama_version_is_read_from_api_version_and_fails_soft(
     assert modelinfo.ollama_version() == ""
 
 
+def test_a_reply_cut_off_halfway_reads_as_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Such a reply raises an error of its own kind, which stopped the trial it was noted for."""
+
+    def cut(*_a: object, **_k: object) -> None:
+        """Stands in for a reply that ends too early."""
+        raise http.client.IncompleteRead(b"{", 100)
+
+    monkeypatch.setattr(modelinfo, "_open", cut)
+    assert modelinfo.ollama_version() == ""
+    assert modelinfo.model_digest("m") == "" and modelinfo.model_parameters("m") == ""
+
+
 def _process(proc: Path, pid: int, argv: list[str], env: dict[str, str]) -> None:
     """Writes a fake /proc/<pid> with the given command line and environment."""
     entry = proc / str(pid)
@@ -266,6 +279,11 @@ def test_the_ollama_server_settings_come_from_the_serve_process_on_the_port(
         ("http://localhost", 80),
         ("[::1]:11437", 11437),
         ("::1", 11434),  # a bare IPv6 address keeps the default port
+        ("'0.0.0.0:11438'", 11438),
+        ('"0.0.0.0"', 11434),
+        ("127.0.0.1:99999", 11434),  # not a port: Ollama warns and takes the default
+        ("127.0.0.1:abc", 11434),
+        ("https://localhost:-1", 443),
     ],
 )
 def test_a_servers_port_follows_ollamas_reading_of_ollama_host(

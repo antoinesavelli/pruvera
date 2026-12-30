@@ -320,6 +320,10 @@ def _checks(
     check_questions(out, seed, questions)
     check_profile(out, profile)
     check_experiment_rows(out, experiment)
+    try:
+        recorded(out)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Refusal(f"{out} holds a malformed row: {exc!r}") from None
     check_writable(out)
 
 

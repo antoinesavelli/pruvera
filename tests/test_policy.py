@@ -53,6 +53,21 @@ def test_trailers_are_read_from_a_commit_message() -> None:
     """Trailers such as Evidence and Gate-Verdict are parsed from a commit message into a dict."""
     message = "feat: x\n\nbody\n\nEvidence: exp-1\nGate-Verdict: exp-2\n"
     assert policy.trailers(message) == {"Evidence": "exp-1", "Gate-Verdict": "exp-2"}
+    message += "Co-Authored-By: X <x@example.com>\n  continued\n"
+    assert policy.trailers(message) == {"Evidence": "exp-1", "Gate-Verdict": "exp-2"}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "x\n\nAn earlier commit had:\nEvidence: e1\n\nThis one has no experiment.",
+        "x\n\nAn earlier commit had:\nEvidence: e1\n",
+        "x\n\nEvidence:\nnot-a-value\n",
+    ],
+)
+def test_a_line_that_is_no_trailer_is_no_evidence(message: str) -> None:
+    """Evidence quoted in the text, or a name without a value, counts for nothing."""
+    assert policy.trailers(message) == {}
 
 
 def test_tier_one_needs_a_registered_live_experiment(
@@ -121,6 +136,30 @@ def test_a_range_of_commits_is_checked_commit_by_commit(
     gitutil.run(root, "commit", "-qm", "docs: notes")
     found = policy.check_range(root, f"{base}..HEAD", root)
     assert len(found) == 1 and "tier 1" in found[0] and "Evidence" in found[0]
+
+
+def test_a_path_that_is_not_plain_ascii_is_classified_like_any_other(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """git quotes such a path, so it matched no pattern and the commit needed no evidence."""
+    monkeypatch.setattr(policy, "load_tiers", lambda *_a: TIERS)
+    base = gitutil.text(root, "rev-parse", "HEAD")
+    gitutil.run(root, "config", "core.quotePath", "true")
+    (root / "caf\u00e9").mkdir()
+    (root / "caf\u00e9" / "AGENTS.md").write_text("rule\n")
+    gitutil.run(root, "add", "caf\u00e9/AGENTS.md")
+    gitutil.run(root, "commit", "-qm", "rules: tighten")
+    found = policy.check_range(root, f"{base}..HEAD", root)
+    assert len(found) == 1 and "tier 1" in found[0]
+
+
+def test_an_opencode_version_that_cannot_be_read_never_matches(
+    monkeypatch: pytest.MonkeyPatch, served: None
+) -> None:
+    """Unreadable now and unreadable when judged is no proof that it is the same opencode."""
+    monkeypatch.setattr(modelinfo, "opencode_version", lambda: "")
+    found = policy.scope_problems(SCOPE | {"opencode_version": [""]})
+    assert len(found) == 1 and "opencode is unreadable" in found[0]
 
 
 def test_the_decision_row_is_text_for_the_owner_to_paste(root: Path) -> None:
