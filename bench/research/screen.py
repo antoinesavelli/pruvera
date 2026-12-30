@@ -329,6 +329,17 @@ def _clear(wait: float, force: bool) -> None:
         raise RuntimeError(f"trials blocked: {[p.code for p in blocked]}")
 
 
+def _check_first_trial(
+    fx: runner.Fixture, todo: list[tuple[Cell, str]], wait: float, force: bool
+) -> None:
+    """Refuse what the first trial would, before the study is marked started; no trial, no check."""
+    if todo:
+        _clear(wait, force)
+        runner.check_fixture(fx)
+        runner.require_caps()
+        runner.require_agent_tools(None)
+
+
 def _authorize(experiment: str, profile: str, out: Path) -> str:
     """`registry.authorize` for a screen of `profile` (the candidate); Refusal if it says no."""
     try:
@@ -361,9 +372,9 @@ def run(
     until every check has passed:
     an unregistered run is refused first, then the profile, questions, model sizes and results
     file are checked, then the session lock is taken, the file checks are repeated, the machine,
-    fixture and agent tools are checked as the first trial would, and the registration is
-    authorized (which records the study as started); only then are the questions and sizes
-    written. A registered run refuses a file holding rows of another experiment.
+    fixture and agent tools are checked as the first trial would (if one is left to run), and the
+    registration is authorized (which records the study as started); only then are the questions
+    and sizes written. A registered run refuses a file holding rows of another experiment.
     """
     check_profile_name(profile)
     if not experiment:
@@ -382,10 +393,7 @@ def run(
     raw = raw_sizes(models, tags)
     with preflight.session_lock():
         _checks(out, seed, questions, profile, experiment)  # another session may have written
-        _clear(wait, force)  # what the first trial would refuse, before the study is marked started
-        runner.check_fixture(fx)
-        runner.require_caps()
-        runner.require_agent_tools(None)
+        _check_first_trial(fx, plan(models, questions, seed, repeats, out, rerun), wait, force)
         experiment = _authorize(experiment, profile, out)
         write_questions(out, seed, questions)
         record_sizes(out, raw)

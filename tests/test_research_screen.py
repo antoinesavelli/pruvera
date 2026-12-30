@@ -767,6 +767,18 @@ def test_a_plain_resume_still_runs_only_the_missing_cells(tmp_path: Path, fake: 
     assert n and len(fake.specs) == n
 
 
+def test_a_finished_screen_does_not_wait_for_a_busy_machine(
+    tmp_path: Path, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing left to run it waited, then failed, for trials it would not start."""
+    out = tmp_path / "r.jsonl"
+    screen.run(1, ["small:1b"], 1, out, tags=tags_file(tmp_path))
+    n = len(fake.specs)
+    monkeypatch.setattr(preflight, "wait_clear", lambda *_a, **_k: [SimpleNamespace(code="gpu")])
+    assert screen.run(1, ["small:1b"], 1, out, tags=tags_file(tmp_path)) == out
+    assert len(fake.specs) == n
+
+
 def test_rows_without_a_profile_field_are_not_a_mismatch(tmp_path: Path) -> None:
     out = tmp_path / "r.jsonl"
     out.write_text(json.dumps({"arm": "m", "label": "q", "repeat": 1}) + "\n")

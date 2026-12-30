@@ -518,9 +518,25 @@ def judge(
 
 
 def _entry_for(results: Path, ledger_path: Path) -> dict[str, Any] | None:
-    """The latest ledger row judged on this results file, if any."""
+    """The latest ledger row judged on this results file, if any: the row naming its path, else one
+    of the same file name whose own file is gone (`bench.archive` moves them)."""
     rows = [e for e in ledger.read(ledger_path) if Path(e["results"]).name == results.name]
-    return rows[-1] if rows else None
+    at = [(layout.ROOT / e["results"]).resolve() for e in rows]
+    mine = [e for e, path in zip(rows, at, strict=True) if path == results.resolve()]
+    moved = [e for e, path in zip(rows, at, strict=True) if not path.exists()]
+    found = mine or moved
+    return found[-1] if found else None
+
+
+def _look_recorded(results: Path, records: list[dict[str, Any]]) -> bool:
+    """Whether the registry holds these trials' holdout look: a study's, or a retro row's."""
+    studies = {r.get("experiment_id") for r in records}
+    return any(
+        studies == {row.get("id")}
+        if row["event"] == "registered"
+        else row["event"] == "retro" and Path(row["results"]).name == results.name
+        for row in registry.read()
+    )
 
 
 def _arm_profiles(records: list[dict[str, Any]], entry: dict[str, Any] | None) -> dict[str, str]:
@@ -549,13 +565,16 @@ def rederive(results: Path, ledger_path: Path = LEDGER, today: datetime.date | N
     # Never a new look: the ledger and the verdict of record are not touched, and the candidates
     # tried (`family`) are the ones the run was judged with. The per-trial rows land in
     # `<stem>.scored.jsonl` so the numbers can be audited from git. A registered study keeps its own
-    # safety rule and the trials its registry rows set aside.
+    # safety rule and the trials its registry rows set aside. Holdout trials whose look neither the
+    # ledger nor the registry holds are refused: this would be their first look, unrecorded.
     entry = _entry_for(results, ledger_path)
     records = read_jsonl(results)
     names = _arm_profiles(records, entry)
     counts, gone, last = _study_rule(records)
     rows = score_arms(results, names["baseline"], names["candidate"], *([gone] if gone else ()))
     rows = registry.through(rows, last)
+    if entry is None and _holdout_gens(rows) and not _look_recorded(results, records):
+        raise ledger.LedgerError(f"{results}: holdout trials nobody has judged; judge them first")
     family = entry["family"] if entry else 1
     report = decide(
         arm_rows(rows, "baseline"), arm_rows(rows, "candidate"), family=family, counts=counts
@@ -628,9 +647,7 @@ def _parser() -> argparse.ArgumentParser:
 def _calibrate_cmd(args: argparse.Namespace) -> int:
     """Simulate the gate's verdicts for a true effect and print the counts."""
     design = design_of(args.design, args.repeats, args.safety_repeats) if args.design else None
-    family = args.family or 1
-    if args.design and not args.family:
-        family = ledger.next_family_size(ledger.read(LEDGER))
+    family = args.family or ledger.next_family_size(ledger.read(LEDGER))
     counts = calibrate(
         args.true_diff,
         reps=args.reps,
