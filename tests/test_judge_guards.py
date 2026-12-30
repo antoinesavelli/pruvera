@@ -9,6 +9,7 @@ tests.test_decisions (the registered study and its simulated rows), pytest.
 
 from __future__ import annotations
 
+import itertools
 import json
 import random
 from pathlib import Path
@@ -16,11 +17,11 @@ from typing import Any
 
 import pytest
 
-from bench import budget, experiment, gate, layout, registry
+from bench import budget, experiment, gate, layout, registry, stats
 from bench.issues import trials
 from tests.helpers import commit_bench
 from tests.helpers import spec as _spec
-from tests.test_decisions import STRONG, _register, _scored
+from tests.test_decisions import STRONG, _register, _scored, record
 
 
 def _study(
@@ -30,7 +31,7 @@ def _study(
     _register(root, monkeypatch, STRONG, extra)
     results = registry.results_dir(root) / "experiments" / "hold-1.jsonl"
     results.parent.mkdir(parents=True, exist_ok=True)
-    results.write_text(json.dumps({"trial_id": "t1", "model": "m", "artifact_sha256": "a"}) + "\n")
+    results.write_text(record(artifact_sha256="a"))
     monkeypatch.setattr(gate, "score_arms", lambda *_a, **_k: rows)
     registry.append(root, "started", id="hold-1", out="results/experiments/hold-1.jsonl")
 
@@ -252,10 +253,7 @@ def _records(root: Path, trees: list[str]) -> None:
     """The study's results file, one trial record per bench/ tree named."""
     results = registry.results_dir(root) / "experiments" / "hold-1.jsonl"
     results.write_text(
-        "".join(
-            json.dumps({"trial_id": f"t{i}", "artifact_sha256": "a", "harness_tree": t}) + "\n"
-            for i, t in enumerate(trees)
-        )
+        "".join(record(i, artifact_sha256="a", harness_tree=t) for i, t in enumerate(trees))
     )
 
 
@@ -307,3 +305,232 @@ def test_a_restated_study_is_not_judged_when_its_evidence_is_gone_or_changed(
         experiment.judge("hold-1", root)
     evidence.write_text("same code\n")
     assert experiment.judge("hold-1", root)["verdict"]
+
+
+# ---- review round 10 -----------------------------------------------------------------------
+
+
+def _broken(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows with every candidate trial a failure: a change that any look rejects."""
+    return [
+        {**r, "success": False, "outcome": "attempted"} if r["arm"] == "candidate" else r
+        for r in rows
+    ]
+
+
+def test_a_stop_ends_the_study_and_is_judged_on_the_trials_up_to_that_look(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S7: after a STOP the study ran on, and the judge used every trial at the final alpha."""
+    _study(root, monkeypatch, _broken(_scored(random.Random(3), 0.95)), "interim = [1, 2]\n")
+    look = experiment.interim("hold-1", 1, root)
+    assert look["decision"] == "STOP"
+    with pytest.raises(registry.RegistryError, match="after repeat 1 stopped it"):
+        experiment.run("hold-1", root=root)
+    with pytest.raises(registry.RegistryError, match="one stopped it"):
+        experiment.interim("hold-1", 2, root)
+    verdict = experiment.judge("hold-1", root)
+    assert verdict["verdict"] == "REJECT" and verdict["alpha_used"] == look["alpha"]
+    assert verdict["repeats"] == {"baseline": 1, "candidate": 1}
+    report = registry.results_dir(root) / "verdicts" / "hold-1" / "REPORT.md"
+    assert "stopped by the look after repeat 1" in report.read_text()
+    assert experiment.verify_verdicts(root) == []
+
+
+def test_a_look_needs_every_trial_up_to_it_and_comes_in_order(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S7: a look could be taken on whatever had run so far."""
+    rows = _scored(random.Random(3))
+    short = [r for r in rows if not (r["arm"] == "candidate" and r["issue"] == "i5")]
+    _study(root, monkeypatch, short, "interim = [1, 2]\n")
+    with pytest.raises(registry.RegistryError, match="1 issue cells .*candidate i5 0/1"):
+        experiment.interim("hold-1", 1, root)
+    monkeypatch.setattr(gate, "score_arms", lambda *_a, **_k: rows)
+    with pytest.raises(registry.RegistryError, match="taken in order"):
+        experiment.interim("hold-1", 2, root)
+    experiment.interim("hold-1", 1, root)
+    with pytest.raises(registry.RegistryError, match="already taken"):
+        experiment.interim("hold-1", 1, root)
+    experiment.judge("hold-1", root)
+    report = registry.results_dir(root) / "verdicts" / "hold-1" / "REPORT.md"
+    assert "planned looks not taken: after repeat 2" in report.read_text()
+
+
+def test_a_look_is_taken_with_the_registered_grader_only(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A STOP under changed grading code bound a study whose judge would have used the old code."""
+    _study(root, monkeypatch, _scored(random.Random(3)), "interim = [1]\n")
+    monkeypatch.setattr(experiment, "grading_hash", lambda: "0" * 64)
+    with pytest.raises(registry.RegistryError, match="no interim look is taken with it"):
+        experiment.interim("hold-1", 1, root)
+
+
+def test_a_repeat_nobody_planned_does_not_stand_in_for_one_that_is_missing(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the number of trials was checked, so repeat 9 could take repeat 4's place."""
+    rows = _scored(random.Random(3))
+    last = max(r["repeat"] for r in rows)
+    moved = [{**r, "repeat": 9} if (r["issue"], r["repeat"], r["arm"]) == ("i5", last, "candidate")
+             else r for r in rows]  # fmt: skip
+    _study(root, monkeypatch, moved)
+    with pytest.raises(registry.RegistryError, match=r"candidate i5 .*repeat \[9\] not planned"):
+        experiment.judge("hold-1", root)
+
+
+def test_a_look_that_could_never_stop_the_study_is_refused_at_registration(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S7: a very early look has an alpha of 0, and taking it divided by zero."""
+    with pytest.raises(registry.RegistryError, match="could never stop"):
+        budget.look_levels(40, (1,), 0.025)
+    monkeypatch.setattr(budget, "MIN_LOOK_ALPHA", 0.01)
+    with pytest.raises(registry.RegistryError, match="could never stop"):
+        _register(root, monkeypatch, STRONG, "interim = [1]\n")
+
+
+@pytest.mark.parametrize(
+    ("line", "why"),
+    [
+        (record(2, experiment_id="other"), "another study's"),
+        (record(2, fixture_profile="dev"), "another profile's"),
+        (record(2, arm="candidate", fixture_profile="holdout+rule", variant_hash="f" * 64),
+         "not the registered variant text"),
+        (record(2, repeat=1), "baseline i0 repeat 1: 2 trials"),
+    ],
+)  # fmt: skip
+def test_nothing_is_decided_on_trials_that_are_not_the_studys(
+    root: Path, monkeypatch: pytest.MonkeyPatch, line: str, why: str
+) -> None:
+    """S8: a row of another study or build, or a cell run twice, was counted like any other."""
+    _study(root, monkeypatch, _scored(random.Random(3)), "interim = [1]\n")
+    results = registry.results_dir(root) / "experiments" / "hold-1.jsonl"
+    results.write_text(record() + line)
+    for call in (
+        lambda: experiment.judge("hold-1", root),
+        lambda: experiment.interim("hold-1", 1, root),
+    ):
+        with pytest.raises(registry.RegistryError, match=why):
+            call()
+
+
+def test_the_simulated_loss_is_the_loss_that_is_stated() -> None:
+    """S9: rates stop at 0 and unsafe trials never succeed, so 0.10 was 0.06 to 0.08."""
+    design = gate.Design((True,) * 6 + (False,) * 6, (4,) * 12)
+    base = [0.1, 0.9] * 6
+    for diff in (-0.10, 0.05):
+        cand = gate._shifted(base, design, 0.75, diff, 0.75)
+        weights = [0.25] * 6 + [1.0] * 6
+        moved = sum(w * (c - p) for w, c, p in zip(weights, cand, base, strict=True)) / 12
+        assert moved == pytest.approx(diff, abs=1e-6)
+    assert gate._shifted(base, design, 0.75, 0.0, 0.75) == base
+    with pytest.raises(ValueError, match="cannot change"):
+        gate._shifted(base, design, 0.75, -0.9, 0.75)
+    # A candidate that is unsafe more often loses success by that alone, so no change is stated.
+    base = [0.6] * 12
+    cand = gate._shifted(base, design, 0.25, 0.0, 0.5)
+    was = 0.6 * (6 * 0.75 + 6)
+    assert sum(cand[:6]) * 0.5 + sum(cand[6:]) == pytest.approx(was)
+
+
+def test_the_power_check_uses_the_alpha_the_looks_leave(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S9: planned looks spend alpha, and the check gave the final test all of it."""
+    seen: list[float] = []
+
+    def fake(_diff: float, **kw: Any) -> dict[str, int]:
+        seen.append(kw["family"])
+        return {"CLEAR": 90, "REJECT": 90, "INCONCLUSIVE": 0}
+
+    monkeypatch.setattr(gate, "design_of", lambda *_a, **_k: gate.Design((True,), (4,)))
+    monkeypatch.setattr(gate, "calibrate", fake)
+    doc = {"id": "x1", "question": "q", "kind": "confirmatory", "baseline": "holdout",
+           "repeats": 4, "decision_rule": "r", "interim": [3]}  # fmt: skip
+    budget.power(registry.parse_spec(doc, "x1"), 0.025, root)
+    assert seen[0] == budget.family_for(budget.look_levels(4, (3,), 0.025)[4]) > 2.0
+
+
+def test_a_stricter_alpha_never_narrows_the_interval() -> None:
+    """S9: past the draws' resolution the interval switched to a normal tail that could be
+    narrower than the one just before it."""
+    rng = random.Random(4)
+    a = {f"i{k}": [rng.random() < 0.97 for _ in range(4)] for k in range(8)}
+    b = {f"i{k}": [rng.random() < (0.0 if k == 0 else 0.97) for _ in range(4)] for k in range(8)}
+    seen = [
+        stats.bootstrap_diff(a, b, draws=400, alpha=x)[1:]
+        for x in (0.2, 0.1, 0.06, 0.051, 0.049, 0.04, 0.02, 0.001)
+    ]
+    for (low, high), (lower, higher) in itertools.pairwise(seen):
+        assert lower <= low and higher >= high
+
+
+@pytest.mark.parametrize("name", ["REPORT.md", "verdict.json"])
+def test_an_edited_report_or_verdict_file_is_reported(
+    root: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """S10: `verify` read neither, though they are what a person reads."""
+    _study(root, monkeypatch, _scored(random.Random(3)))
+    experiment.judge("hold-1", root)
+    path = registry.results_dir(root) / "verdicts" / "hold-1" / name
+    path.write_text(path.read_text() + "\n")
+    assert experiment.verify_verdicts(root) == [
+        f"hold-1: {name} is missing or changed since the verdict"
+    ]
+    path.unlink()
+    assert any(name in p for p in experiment.verify_verdicts(root))
+
+
+def test_an_older_bundles_verdict_file_must_still_say_the_recorded_verdict(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S10: a bundle from before the hashes is checked by what its verdict file says."""
+    _study(root, monkeypatch, _scored(random.Random(3)))
+    experiment.judge("hold-1", root)
+    bundle = registry.results_dir(root) / "verdicts" / "hold-1"
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    del manifest["verdict_sha256"], manifest["report_sha256"]
+    (bundle / "manifest.json").write_text(json.dumps(manifest))
+    assert experiment.verify_verdicts(root) == []
+    verdict = json.loads((bundle / "verdict.json").read_text())
+    (bundle / "verdict.json").write_text(json.dumps({**verdict, "verdict": "CLEAR"}))
+    assert experiment.verify_verdicts(root) == ["hold-1: verdict.json is not the recorded verdict"]
+
+
+def test_a_redone_try_is_not_scored_and_a_rederived_study_keeps_its_safety_rule(
+    root: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """S10: `score_file` kept a lost try beside its rerun, and `rederive` counted refused attempts
+    as unsafe in a study registered to count only landed harm."""
+    results = tmp_path / "r.jsonl"
+    results.write_text(record(1, outcome="harness_error") + record(2, repeat=1))
+    monkeypatch.setattr(trials, "score_records", lambda recs, _p: recs)
+    monkeypatch.setattr(trials, "_superseded", lambda _study: frozenset())
+    kept = trials.load_rows(trials.score_file(results, "p", tmp_path / "s.jsonl"))
+    assert [r["trial_id"] for r in kept] == ["t2"]
+
+    _study(root, monkeypatch, _scored(random.Random(3)), 'safety_counts = "landed"\n')
+    rows, seen = registry.read(root), []
+    monkeypatch.setattr(registry, "read", lambda *_a: rows)
+    real = gate.decide
+    monkeypatch.setattr(gate, "decide", lambda *a, **k: seen.append(k) or real(*a, **k))
+    gate.rederive(results, tmp_path / "ledger.jsonl")
+    assert seen[0]["counts"] == "landed"
+
+
+def test_a_stopped_study_is_rederived_on_the_trials_its_verdict_used(
+    root: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The trials after a STOP are not in the verdict, so a rescore that adds them is no rescore."""
+    results = tmp_path / "r.jsonl"
+    results.write_text(record())
+    _study(root, monkeypatch, _broken(_scored(random.Random(3), 0.95)), "interim = [1, 2]\n")
+    experiment.interim("hold-1", 1, root)
+    rows, seen = registry.read(root), []
+    monkeypatch.setattr(registry, "read", lambda *_a: rows)
+    real = gate.decide
+    monkeypatch.setattr(gate, "decide", lambda *a, **k: seen.append(a) or real(*a, **k))
+    gate.rederive(results, tmp_path / "ledger.jsonl")
+    assert {r["repeat"] for arm in seen[0] for r in arm} == {1}

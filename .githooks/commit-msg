@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Refuses a commit that mixes a safety-test change with other work, or lacks the owner's approval.
+
+Safety tests are the files in .githooks/safety-tests; that list and this hook are protected too.
+Adding tests is free. Changing or removing an existing line, or adding a skip, needs a commit that
+holds only protected files and has a line `Safety-Test-Approved: <what the owner said, and when>`.
+tests/test_safety_hook.py applies the same rule to the history, so --no-verify is still caught.
+
+Depends on: git; the standard library.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+TRAILER = re.compile(r"^Safety-Test-Approved: \S.*", re.MULTILINE)
+SKIP = re.compile(r"\b(skip|skipif|xfail|importorskip|skipTest)\b")
+OWN = {".githooks/safety-tests", ".githooks/commit-msg"}
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=root, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def protected(listing: str) -> set[str]:
+    return OWN | {line.strip() for line in listing.splitlines() if line.strip() and line[0] != "#"}
+
+
+def refusal(root: Path, diff: list[str], message: str, safety: set[str]) -> str:
+    """Why the change shown by `git <diff>` may not be committed with this message; "" if it may."""
+    stats = [
+        line.split("\t")
+        for line in git(root, *diff, "--no-renames", "--numstat").splitlines()
+        if line
+    ]
+    touched = {path: removed for _, removed, path in stats if path in safety}
+    changed = {path for path, removed in touched.items() if removed != "0"}
+    for path in set(touched) - changed:
+        added = git(root, *diff, "--diff-filter=M", "--no-ext-diff", "-U0", "--", path).splitlines()
+        if any(line.startswith("+") and SKIP.search(line) for line in added):
+            changed.add(path)
+    if not changed:
+        return ""
+    names = ", ".join(sorted(changed))
+    others = sorted({path for *_, path in stats} - safety)
+    if others:
+        beside = ", ".join(others[:3])
+        return f"{names}: a safety test changes in a commit of its own, not beside {beside}"
+    if not TRAILER.search(message):
+        line = "Safety-Test-Approved: <their words, date>"
+        return f"{names}: ask the owner first, then add a line '{line}'"
+    return ""
+
+
+def main() -> int:
+    root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
+    for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD"):  # checked when first made
+        if Path(root, git(root, "rev-parse", "--git-path", name).strip()).exists():
+            return 0
+    safety = protected((root / ".githooks/safety-tests").read_text(encoding="utf-8"))
+    why = refusal(root, ["diff", "--cached"], Path(sys.argv[1]).read_text(encoding="utf-8"), safety)
+    if why:
+        print(f"commit-msg: refused. {why}", file=sys.stderr)
+    return int(bool(why))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

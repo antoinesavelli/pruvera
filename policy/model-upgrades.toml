@@ -1,0 +1,47 @@
+# The model families the upgrade service may check, pull, test and route (bench/upgrade, plans/MODEL_UPGRADES.md).
+# The owner controls this file: a family that is not listed here is never probed, pulled or tested, and a family
+# may only challenge the modes listed under it. Seeded 2026-12-16 with the families routed that day.
+#
+# A family is a repository prefix in the official Ollama library; its version is what follows the prefix
+# (`granite` + `4.1`). A newer version is a higher minor (4.2, 4.3, 4.4) or the next major (5, 5.0, 5.1); a
+# family with `major` set keeps that major only (qwen4 is not qwen3.x). The incumbent of each mode is read from the
+# live opencode config, never from this file, so a promotion moves the next search on by itself. `origin` is checked against model-routing.yaml's `policy:`
+# (banned_origins and applies_to): a family whose origin is banned for local models is never pulled.
+
+[publisher]
+namespace = "library"  # the official Ollama library only: no user namespaces, no hf.co
+
+[limits]
+max_weights_gb = 21.0  # before a pull, from the registry manifest; the fit probe at the routed context decides after it
+min_free_disk_gb = 60  # free space left on the model store after the pull
+max_candidates = 2  # per cycle; the rest wait for the next one
+
+[[family]]
+name = "granite"
+prefix = "granite"
+publisher = "IBM"
+origin = "us"
+modes = ["M1"]
+
+[[family]]
+name = "qwen3.x"
+prefix = "qwen"
+major = 3  # qwen4 would be another family
+publisher = "Alibaba"
+origin = "china"  # allowed for local models by the 2026-10-02 amendment (applies_to: [remote])
+modes = ["M2", "M5"]
+
+[[family]]
+name = "laguna-xs"
+prefix = "laguna-xs-"
+publisher = "poolside"
+origin = "unverified"
+modes = ["M3"]
+
+[[family]]
+name = "gemma4"
+prefix = "gemma"
+major = 4  # gemma5 would be another family
+publisher = "Google"
+origin = "us"
+modes = ["M4"]

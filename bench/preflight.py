@@ -37,6 +37,10 @@ BENCH_MODULES = frozenset(
         "bench.issues.mine",
         "bench.gate",
         "bench.experiment",
+        "bench.research.open_screen",
+        "bench.routines.screen",
+        "bench.research.cross_check",
+        "bench.research.pipeline",
     }
 )
 NON_TRIAL_COMMANDS = frozenset(
@@ -46,6 +50,8 @@ NON_TRIAL_COMMANDS = frozenset(
         "report",
         "rate",
         "judge",
+        "export-answers",
+        "disagree",
         "new",
         "register",
         "abandon",

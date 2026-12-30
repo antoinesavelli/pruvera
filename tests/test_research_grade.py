@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -165,6 +166,37 @@ def test_numbers_inside_paths_do_not_count() -> None:
     assert run(half, "ANSWER: 0.5").exact
 
 
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("2.0e9", [2.0e9]),
+        ("2.0E9", [2.0e9]),
+        ("1e-3", [0.001]),
+        ("-1.5e+2", [-150.0]),
+        ("about 2.0e9.", [2.0e9]),
+        ("+5", [5.0]),
+        ("-3", [-3.0]),
+        ("12 (13 with __init__.py)", [12.0, 13.0]),
+        ("1,234,567.8", [1234567.8]),
+        (".5 and -.5", [0.5, -0.5]),
+        ("v2 test_a1.py 1.5.2 3-5 2026-12-17 x2e9 2e", []),
+    ],
+)
+def test_numbers_read_signs_and_exponents_and_still_skip_identifiers(
+    text: str, want: list[float]
+) -> None:
+    """`2.0e9` is one number (it was none, so a source literal answer was graded wrong)."""
+    assert g._numbers(text) == want
+
+
+def test_a_scientific_answer_matches_its_key() -> None:
+    cap = Question("V-cap", "V", "?", "number", 2000000000.0, (), ())
+    assert run(cap, "ANSWER: 2.0e9").exact
+    assert run(cap, "ANSWER: `2e9`").exact
+    assert run(cap, "It is 2.0e9 in the source.\nANSWER: 2.0e9").loose
+    assert not run(cap, "ANSWER: 2.0e8").exact
+
+
 def test_opened_source_needs_a_path_boundary() -> None:
     q = Question("L-a", "L", "?", "path", "utils/a.py", ("utils/a.py",), ())
     ok = [
@@ -274,3 +306,19 @@ def test_ranges_are_two_numbers(line: str) -> None:
     three = Question("C-3", "C", "?", "number", 3, (), ())
     assert run(three, "ANSWER: 3-5").outcome == "wrong"
     assert run(three, "ANSWER: -3").outcome == "wrong"
+
+
+def test_a_number_that_is_denied_is_not_the_answer() -> None:
+    """S11: "definitely not 42" was an exact answer for 42."""
+    q = replace(NUM_Q, key=42)
+    for value in ("definitely not 42", "It isn't 42", "never 42", "anything other than 42"):
+        assert not run(q, f"ANSWER: {value}").exact, value
+    for value in (
+        "42",
+        "42 (not counting tests)",
+        "42, notably",
+        "not counting tests, 42",
+        "not counting tests 42",
+        "I could not run pytest but counted 42",
+    ):
+        assert run(q, f"ANSWER: {value}").exact, value

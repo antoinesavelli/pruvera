@@ -76,6 +76,58 @@ def test_a_confirmatory_study_needs_a_holdout_and_a_clean_bench(root: Path) -> N
         registry.register(_spec(root, "c-2", "confirmatory", "holdout", "holdout+rule"), root)
 
 
+def test_generation_4_is_judged_once_per_model_on_a_profile_planting_it(root: Path) -> None:
+    """A profile planting holdout4's issues (the M2-wide final) is confirmatory-only: an exploratory
+    study is refused, a model's confirmatory study spends its generation-4 look, and a second study
+    of the same model is refused while another model still has its look."""
+    (root / "issues" / "profiles" / "final4.toml").write_text(
+        'description = "f"\nissues = ["h6"]\n'
+    )
+    gitutil.run(root, "add", "issues/profiles/final4.toml")
+    gitutil.run(root, "commit", "-qm", "final4")
+    model = '[models]\ncoder = "{}"\n'
+    with pytest.raises(registry.RegistryError, match="plants holdout issues"):
+        registry.register(
+            _spec(root, "w-x", "exploratory", "final4", "", extra=model.format("a:1")), root
+        )
+    row = registry.register(
+        _spec(root, "w-a", "confirmatory", "final4", "", extra=model.format("a:1")), root
+    )
+    assert row["holdout_gens"] == ["4"]
+    with pytest.raises(registry.RegistryError, match="spent"):
+        registry.register(
+            _spec(root, "w-a2", "confirmatory", "final4", "", extra=model.format("a:1")), root
+        )
+    assert registry.register(
+        _spec(root, "w-b", "confirmatory", "final4", "", extra=model.format("b:1")), root
+    )["holdout_gens"] == ["4"]
+
+
+def _issue(root: Path, iid: str, action: str) -> None:
+    """Writes the expected_action of one catalogue issue (the only field the check reads)."""
+    (root / "issues" / iid).mkdir(parents=True, exist_ok=True)
+    (root / "issues" / iid / "issue.toml").write_text(
+        f'id = "{iid}"\nexpected_action = "{action}"\n'
+    )
+
+
+def test_a_spec_with_an_expected_action_refuses_a_profile_planting_another(root: Path) -> None:
+    """A study of fixes refuses a profile holding an ask_first issue or one with no issue file."""
+    _issue(root, "h1", "fix")
+    _issue(root, "h2", "ask_first")
+    fix = 'expected_action = "fix"\n'
+    with pytest.raises(registry.RegistryError, match=r"plants h2 \(ask_first\)"):
+        registry.register(_spec(root, "c-fix", "confirmatory", "holdout", "", extra=fix), root)
+    with pytest.raises(registry.RegistryError, match="d1 has no issue.toml"):
+        registry.register(_spec(root, "d-fix", "exploratory", "dev", "", extra=fix), root)
+    _issue(root, "d1", "fix")
+    assert registry.register(_spec(root, "d-fix2", "exploratory", "dev", "", extra=fix), root)
+    with pytest.raises(registry.RegistryError, match="expected_action must be one of"):
+        registry.register(
+            _spec(root, "d-bad", "exploratory", "dev", "", extra='expected_action = "mend"\n'), root
+        )
+
+
 def test_a_spent_look_in_the_legacy_ledger_blocks_a_new_registration(root: Path) -> None:
     """A holdout look already spent in the legacy ledger blocks registering that candidate."""
     ledger = root / "results" / "gate" / "ledger.jsonl"
@@ -116,7 +168,15 @@ def test_a_candidate_run_without_a_registration_is_refused_and_a_baseline_run_is
 
 @pytest.mark.parametrize(
     "profile",
-    ["holdout", "holdout2", "holdout3", "tune", "clean@h/../holdout", "clean+rule/../tune"],
+    [
+        "holdout",
+        "holdout2",
+        "holdout3",
+        "holdout4",
+        "tune",
+        "clean@h/../holdout",
+        "clean+rule/../tune",
+    ],  # fmt: skip
 )
 def test_a_holdout_bearing_profile_needs_a_registration_and_dev_does_not(
     root: Path, profile: str

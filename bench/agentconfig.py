@@ -160,7 +160,9 @@ def assemble(
 
 def write(assembly: Assembly, xdg_config: Path) -> Path:
     """Write the global config into the trial's XDG config dir; returns the file path."""
+    # Key order is kept: opencode 1.18.31 applies a permission block's rules in file order and the
+    # last match wins, so sorting the keys changes what a deny-then-allow block permits.
     target = xdg_config / "opencode" / "opencode.json"
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(assembly.config, indent=2, sort_keys=True) + "\n")
+    target.write_text(json.dumps(assembly.config, indent=2) + "\n")
     return target

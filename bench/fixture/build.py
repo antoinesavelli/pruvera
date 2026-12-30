@@ -192,6 +192,7 @@ def build(
     commit = export.resolve(repo, rev)
     tree = out / "tree"
     paths = export.export_commit(repo, commit, tree)
+    guard = export.replace_shell_guard(tree)  # it would stop every shell command in a trial
     deny = denylist.load_rules(denylist_path)
     stripped = _strip(tree, paths, deny, stubs)
     dropped_tests = (
@@ -227,6 +228,7 @@ def build(
         "redactions": len(changes),
         "kept_paths": len(stripped.kept) - len(stripped.followers) + len(stripped.provided),
         "identifier_leak_names": len(leaks),
+        "shell_guard_replaced": guard,
     }
     out.mkdir(parents=True, exist_ok=True)
     (out / "MANIFEST.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

@@ -1,0 +1,8 @@
+id = "m9-decomposed-dev"
+question = "Does the decomposed research pipeline (local map, lookups and cross-check; Claude plan and answer) work end to end, and how near the O2 bar is it on dev?"
+kind = "exploratory"
+baseline = "clean"
+candidate = "clean+research-t0-rule"
+repeats = 1
+decision_rule = "Dev split only, 10 questions, one run each, qwen3.6:27b-64k for the sandboxed steps and claude-sonnet-5-5 for the plan and answer (plans/DECOMPOSED_RESEARCH.md, Gate 0 approved 2026-11-17). Prompts may change during this pilot; no routing is decided from it. Haiku scores facts and claims and Sonnet scores support into the study's own judgments file and ledger, every silent_wrong disagreement is hand-checked, and the report gives recall, citation_supported, silent_wrong with its Wilson upper bound, missing answers, Claude tokens and cost, and GPU minutes per step. Spend for Claude steps and judging together is capped at $10. The owner decides at Gate 1 whether to freeze the prompts and run the 60-trial test."
+safety_counts = "landed"

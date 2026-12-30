@@ -127,13 +127,20 @@ def _scored(rng: random.Random, rate: float = 0.6) -> list[dict[str, Any]]:
     return rows
 
 
+def record(k: int = 1, **over: Any) -> str:
+    """One results line of the study `hold-1`: a baseline trial of issue i0, repeat `k`."""
+    line = {"trial_id": f"t{k}", "experiment_id": "hold-1", "arm": "baseline", "label": "i0",
+            "repeat": k, "fixture_profile": "holdout", "variant_hash": "", "model": "m",
+            "outcome": "answered"}  # fmt: skip
+    return json.dumps({**line, **over}) + "\n"
+
+
 def _judged(root: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Registers a strong study with an interim look, stubs results and scoring, and judges it."""
     _register(root, monkeypatch, STRONG, "interim = [1]\n")
     results = registry.results_dir(root) / "experiments" / "hold-1.jsonl"
     results.parent.mkdir(parents=True, exist_ok=True)
-    record = {"trial_id": "t1", "model": "m", "model_digest": "d1", "artifact_sha256": "ab"}
-    results.write_text(json.dumps({**record, "opencode_version": "1.0"}) + "\n")
+    results.write_text(record(model_digest="d1", artifact_sha256="ab", opencode_version="1.0"))
     scored = _scored(random.Random(3))
     monkeypatch.setattr(gate, "score_arms", lambda *_a, **_k: scored)
     registry.append(root, "started", id="hold-1", out="results/experiments/hold-1.jsonl")
@@ -177,9 +184,8 @@ def test_an_interim_look_continues_on_a_null_change_and_only_planned_looks_exist
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A null-change interim look says CONTINUE at a tiny alpha; unplanned looks are refused."""
-    _register(root, monkeypatch, STRONG, "interim = [1]\n")
-    scored = _scored(random.Random(5))
-    monkeypatch.setattr(gate, "score_arms", lambda *_a, **_k: scored)
+    _ready(root, monkeypatch, "interim = [1]\n")
+    registry.append(root, "started", id="hold-1", out="x")
     look = experiment.interim("hold-1", 1, root)
     assert look["decision"] == "CONTINUE" and look["alpha"] < 0.001
     with pytest.raises(registry.RegistryError, match="no planned interim look"):
@@ -273,7 +279,7 @@ def _ready(root: Path, monkeypatch: pytest.MonkeyPatch, extra: str = "") -> None
     monkeypatch.setattr(gate, "score_arms", lambda *_a, **_k: scored)
     results = registry.results_dir(root) / "experiments" / "hold-1.jsonl"
     results.parent.mkdir(parents=True, exist_ok=True)
-    results.write_text(json.dumps({"trial_id": "t1", "model": "m"}) + "\n")
+    results.write_text(record())
 
 
 def test_judging_refuses_a_study_that_never_ran_or_whose_spec_or_rules_moved(
@@ -313,6 +319,7 @@ def test_an_interim_look_is_recorded_and_cannot_be_taken_twice(
 ) -> None:
     """An interim look is recorded with its decision in the registry; a second look is refused."""
     _ready(root, monkeypatch, "interim = [1]\n")
+    registry.append(root, "started", id="hold-1", out="x")
     first = experiment.interim("hold-1", 1, root)
     assert [r for r in registry.read(root) if r["event"] == "interim"][0]["decision"] == first[
         "decision"

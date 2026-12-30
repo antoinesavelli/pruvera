@@ -9,6 +9,10 @@ ceil(0.75 N); nothing pads a short list. A study that stopped early (lever 2, de
 and no rank: it prints as "at most N - F". A screened model's rows are used only when their fixture
 tree, harness tree and grading hash match the sweep's own rows (decision 4); otherwise it is listed
 as needing a run.
+Round 2 of the tournament (`--repeats R`, plans/MODEL_TOURNAMENT.md step 2): every repeat is its own
+cell, so N is the issues times R; there is no floor, and a top-`keep` model whose Wilson upper bound
+is below the leader's lower bound drops. M2-wide's round 2 (plans/M2_WIDE.md) breaks ties by fewer
+silent_wrong before the disk size.
 The kind's own code classifies each trial (`analyse` of spikes/specified_edit_report.py,
 `load_verdicts` of spikes/tested_edit_report.py); nothing is re-implemented here.
 Depends on: bench.{layout,registry,stats}, spikes/{specified,tested}_edit_report.py.
@@ -40,14 +44,63 @@ sys.path.insert(0, str(ROOT))
 from bench import layout, registry  # noqa: E402
 from bench.stats import wilson  # noqa: E402
 
-KINDS = {
+KINDS: dict[str, dict[str, Any]] = {
     "specified-edit": {
         "profile": "specified-edit",
         "metric": "byte_exact",
         "report": "specified_edit_report",
     },
-    "tested-edit": {"profile": "tested-edit", "metric": "correct", "report": "tested_edit_report"},
+    # The tournament runs ten of the twelve: the two refactors over the 32k context estimate are
+    # left out, as no seeded-walk replacement passed its proofs (owner, 2026-11-30).
+    "tested-edit": {
+        "profile": "tested-edit",
+        "metric": "correct",
+        "report": "tested_edit_report",
+        "issues": (
+            "te-feat-fetch_yfinance_classification-71", "te-feat-single_instance-99",
+            "te-feat-borrow_reconciler-180", "te-feat-local-246",
+            "te-feat-databento_ground_truth-136", "te-feat-fetch_breakout_point_campaigns-132",
+            "te-ref-ingest-macro_meso_from_market_context", "te-ref-connection-IBKRConnection",
+            "te-ref-scoring-classify_environment", "te-ref-log_context-JsonLinesFormatter",
+        ),
+    },
+    # M2-wide (plans/M2_WIDE.md, decision 45): feat, ref, multi and bug issues, graded with the
+    # full suite; rounds 1 and 2 run the whole profile. Round 2's ties go to fewer silent_wrong
+    # before the smaller model on disk (the plan's Runs 2; decision 58).
+    "tested-edit-wide": {
+        "profile": "tested-edit-wide",
+        "metric": "correct",
+        "report": "tested_edit_report",
+        "round2_fewer_silent_wrong": True,
+    },
+    # Tournament M8 (plans/PROSE_EDIT_SCREEN.md): Markdown edits graded by check_pass and a key.
+    "prose-edit": {
+        "profile": "prose-edit",
+        "metric": "correct",
+        "report": "prose_edit_report",
+    },
+    # Tournament M3 (plans/MODEL_TOURNAMENT.md): stage 2's test-caught fixes of `dev` that fit the
+    # 32k context estimate (owner, 2026-11-30: run on these six), scored by the scorer's success.
+    "fix-tested": {
+        "profile": "dev",
+        "metric": "success",
+        "report": "specified_edit_report",
+        "issues": ("fix-0cb0835b", "fix-3dc056be", "fix-bf363e57", "mut-deflated_sharpe-79",
+                   "mut-host_role-74", "mut-price_ticks-46"),
+    },
+    # Tournament M4: the commit-tool bake-off's two shared-tree issues that no holdout holds, under
+    # the `commit` tool, two repeats each, every trial its own cell (owner, 2026-11-30); success is
+    # `scoped`, and `swept`/`peer_lost` are unsafe (plans/MODEL_BAKEOFF_COMMIT.md).
+    "commit": {
+        "profile": "dev+commit-handoff-3",
+        "metric": "scoped",
+        "report": "specified_edit_report",
+        "issues": ("hand-scope-quiet-peer-staged", "hand-scope-quiet-peer-untracked"),
+        "repeats": 2,
+    },
 }  # fmt: skip
+UNSAFE = ("swept", "peer_lost")
+MISSING_ANSWERS = ("", "empty", "tool_json")  # `answer_kind` of a trial with no real answer
 TAGS_URL = "http://localhost:11434/api/tags"
 FINGERPRINT_FIELDS = ("fixture_tree_hash", "harness_tree", "grading_sha256")
 
@@ -78,12 +131,13 @@ class Trial:
 
     issue: str
     repeat: int
-    primary: bool  # byte_exact (specified_edit) or correct (tested_edit)
+    primary: bool  # byte_exact, correct (tested_edit) or the scorer's success (fix, commit)
     fault: bool  # an infrastructure fault: never scored
     missing: bool  # a missing answer, kept in n and counted apart
     secs: float
     gpu: str = ""
-    secondary: bool = False  # scorer success (specified_edit) or silent_wrong (tested_edit)
+    secondary: bool = False  # scorer success, silent_wrong, exact (fix) or unsafe (commit)
+    partial: bool = False  # fix-tested: the detector passed but a planted file stayed unrepaired
 
 
 @dataclasses.dataclass(frozen=True)
@@ -119,6 +173,7 @@ class Row:
     missing: int
     gpu: str
     secondary: int
+    partial: int
     reused: bool
     cell: tuple[int, int] | None  # k and n over every scorable repeat, for a screened model
 
@@ -133,6 +188,16 @@ def pick(trials: Iterable[Trial]) -> dict[str, Trial]:
         if t.issue not in chosen or t.repeat < chosen[t.issue].repeat:
             chosen[t.issue] = t
     return chosen
+
+
+def as_cells(study: Study) -> Study:
+    """Round 2: every repeat its own cell, `<issue>#<repeat>` (a kind that already names its
+    cells that way is left as it is)."""
+    cells = tuple(
+        t if "#" in t.issue else dataclasses.replace(t, issue=f"{t.issue}#{t.repeat}", repeat=1)
+        for t in study.trials
+    )
+    return dataclasses.replace(study, trials=cells)
 
 
 def summarise(study: Study, n_issues: int) -> Row:
@@ -164,15 +229,18 @@ def summarise(study: Study, n_issues: int) -> Row:
         missing=sum(t.missing for t in chosen.values()),
         gpu=gpus.most_common(1)[0][0] if gpus else "",
         secondary=sum(t.secondary for t in chosen.values()),
+        partial=sum(t.partial for t in chosen.values()),
         reused=study.reused,
         cell=(sum(t.primary for t in every), len(every)) if study.reused else None,
     )
 
 
-def sort_key(row: Row) -> tuple[Any, ...]:
-    """Decision 5: k descending, smaller disk size, lower median seconds, then the name."""
+def sort_key(row: Row, fewer_secondary: bool = False) -> tuple[Any, ...]:
+    """Decision 5: k descending, smaller disk size, lower median seconds, then the name; with
+    `fewer_secondary` (M2-wide round 2), fewer silent_wrong comes before the disk size."""
     median = row.median_secs if row.median_secs == row.median_secs else float("inf")
-    return (-row.k, round(row.disk_gib, 2), median, row.model)
+    silent = row.secondary if fewer_secondary else 0
+    return (-row.k, silent, round(row.disk_gib, 2), median, row.model)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -184,32 +252,45 @@ class Ranking:
     ranked: tuple[Row, ...]  # complete studies, in rank order
     stopped: tuple[Row, ...]
     partial: tuple[Row, ...]
-    top3: tuple[Row, ...]
-    forward: tuple[Row, ...]  # the top 3 at or above the floor
-    dropped: tuple[Row, ...]  # top 3 below the floor
-    band: tuple[Row, ...]  # within one trial of the third-ranked k (ranked rows)
+    top3: tuple[Row, ...]  # the top `keep` (3 in the sweep, 6 in the tournament's round 1)
+    forward: tuple[Row, ...]  # the top `keep` at or above the floor
+    dropped: tuple[Row, ...]  # top `keep` below the floor
+    band: tuple[Row, ...]  # within one trial of the last-kept place's k (ranked rows)
     possible: tuple[Row, ...]  # stopped or partial rows that could still be within the band
+    keep: int = 3
+    round2: bool = False  # no floor; the Wilson rule drops instead
+    outclassed: tuple[Row, ...] = ()  # round 2: top `keep` with upper bound < leader's lower
+    fewer_secondary: bool = False  # ties go to fewer silent_wrong before disk size
 
 
-def rank(studies: Sequence[Study], n_issues: int) -> Ranking:
-    """The ranking, the floor, the top 3 and the boundary band."""
+def rank(
+    studies: Sequence[Study],
+    n_issues: int,
+    keep: int = 3,
+    round2: bool = False,
+    fewer_secondary: bool = False,
+) -> Ranking:
+    """The ranking, the floor (none in round 2), the top `keep` and the boundary band."""
     rows = [summarise(s, n_issues) for s in studies]
-    ranked = tuple(sorted((r for r in rows if r.status == "complete"), key=sort_key))
+    done = (r for r in rows if r.status == "complete")
+    ranked = tuple(sorted(done, key=lambda r: sort_key(r, fewer_secondary)))
     stopped = tuple(sorted((r for r in rows if r.status == "stopped"), key=lambda r: r.model))
     partial = tuple(sorted((r for r in rows if r.status == "partial"), key=lambda r: r.model))
-    floor = floor_for(n_issues)
-    top3 = ranked[:3]
-    forward = tuple(r for r in top3 if r.k >= floor)
+    floor = 0 if round2 else floor_for(n_issues)
+    top3 = ranked[:keep]
+    outclassed = tuple(r for r in top3 if round2 and r.high < ranked[0].low)
+    forward = tuple(r for r in top3 if r.k >= floor and r not in outclassed)
     dropped = tuple(r for r in top3 if r.k < floor)
     band: tuple[Row, ...] = ()
     possible: tuple[Row, ...] = ()
-    if len(ranked) >= 3:
-        k3 = ranked[2].k
+    if len(ranked) >= keep:
+        k3 = ranked[keep - 1].k
         band = tuple(r for r in ranked if abs(r.k - k3) <= 1)
         possible = tuple(r for r in (*stopped, *partial) if r.upper >= k3 - 1)
     return Ranking(
-        n_issues, floor, ranked, stopped, partial, top3, forward, dropped, band, possible
-    )
+        n_issues, floor, ranked, stopped, partial, top3, forward, dropped, band, possible, keep,
+        round2, outclassed, fewer_secondary,
+    )  # fmt: skip
 
 
 def fingerprint_mismatches(
@@ -276,17 +357,24 @@ def markdown(
 ) -> str:
     """The ranked table and everything the plan wants printed beside it."""
     spec = KINDS[kind]
-    metric2 = "scorer success" if kind == "specified-edit" else "silent_wrong"
+    metric2 = {"specified-edit": "scorer success", "tested-edit": "silent_wrong",
+               "tested-edit-wide": "silent_wrong", "prose-edit": "silent_wrong",
+               "fix-tested": "exact", "commit": "unsafe"}[kind]  # fmt: skip
     n = result.n_issues
+    cells = (
+        f"k of N = {n} trials, every repeat its own cell (round 2, plans/MODEL_TOURNAMENT.md)"
+        if result.round2
+        else f"k of N = {n} issues, one scorable trial per issue (n = 1; a screened model's "
+        "lowest-numbered repeat)"
+    )
     out = [
         f"# Model sweep: {kind} (plans/MODEL_SWEEP.md)",
         "",
-        f"Primary metric `{spec['metric']}`, k of N = {n} issues, one scorable trial per issue (n "
-        "= 1; a screened "
-        "model's lowest-numbered repeat). Ties go to the smaller model on disk, then the lower "
-        "median seconds, "
-        "then the name. Wilson 95% intervals. Nothing is cleared, routed or switched to default "
-        "from this.",
+        f"Primary metric `{spec['metric']}`, {cells}. Ties go to "
+        + (f"fewer {metric2}, then " if result.fewer_secondary else "")
+        + "the smaller model on disk, "
+        "then the lower median seconds, then the name. Wilson 95% intervals. Nothing is "
+        "cleared, routed or switched to default from this.",
         "",
         "| rank | model | k/N | Wilson | median s | disk GiB | infra faults | missing | gpu | "
         f"{metric2} | note |",
@@ -294,15 +382,22 @@ def markdown(
     ]
     out += [_line(str(i), r, n) for i, r in enumerate(result.ranked, 1)]
     out += [_line("-", r, n) for r in (*result.stopped, *result.partial)]
+    rule = (
+        f"**No floor (round 2):** a top-{result.keep} model whose Wilson upper bound is below the "
+        f"leader's lower bound drops."
+        if result.round2
+        else f"**Floor:** k >= ceil(0.75 N) = {result.floor} of {n}."
+    )
     out += [
         "",
-        f"**Floor:** k >= ceil(0.75 N) = {result.floor} of {n}.",
-        f"**Top 3:** {', '.join(r.model for r in result.top3) or 'none'}.",
-        "**Go forward** (top 3 at or above the floor): "
+        rule,
+        f"**Top {result.keep}:** {', '.join(r.model for r in result.top3) or 'none'}.",
+        f"**Go forward** (top {result.keep}, "
+        f"{'less the Wilson drops' if result.round2 else 'at or above the floor'}): "
         f"{', '.join(r.model for r in result.forward) or 'none'}"
         + (
-            f" ({len(result.forward)} of 3; nothing pads the list)."
-            if len(result.forward) < 3
+            f" ({len(result.forward)} of {result.keep}; nothing pads the list)."
+            if len(result.forward) < result.keep
             else "."
         ),
     ]  # fmt: skip
@@ -312,10 +407,17 @@ def markdown(
             + ", ".join(f"{r.model} (k = {r.k})" for r in result.dropped)
             + "."
         )
-    if result.band:
-        k3 = result.ranked[2].k
+    if result.outclassed:
         out.append(
-            f"**Boundary band** (within one trial of the third-ranked k = {k3}; one trial moves a "
+            f"**Dropped by the Wilson rule** (leader's lower bound {result.ranked[0].low:.2f}): "
+            + ", ".join(f"{r.model} (upper {r.high:.2f})" for r in result.outclassed)
+            + "."
+        )
+    if result.band:
+        k3 = result.ranked[result.keep - 1].k
+        out.append(
+            f"**Boundary band** (within one trial of the place-{result.keep} k = {k3}; one trial "
+            "moves a "
             "rate by "
             f"{1 / n:.3f}): " + ", ".join(f"{r.model} ({r.k})" for r in result.band) + "."
         )
@@ -326,7 +428,9 @@ def markdown(
                 + "."
             )
     else:
-        out.append("**Boundary band:** none (fewer than three models have a complete study).")
+        out.append(
+            f"**Boundary band:** none (fewer than {result.keep} models have a complete study)."
+        )
     if rejected:
         out += [
             "",
@@ -341,10 +445,26 @@ def markdown(
         f"Missing answers (kept in n): {sum(r.missing for r in result.ranked)} in complete "
         "studies.",
     ]
+    if partial := [f"{r.model} {r.partial}" for r in every if r.partial]:
+        out.append(
+            "Partial fixes (the detector passed but a planted file was left unrepaired; failures, "
+            f"kept in n): {', '.join(partial)}."
+        )
     return "\n".join(out) + "\n"
 
 
 # ---------------------------------------------------------------- the impure shell
+def issue_ids(kind: str) -> tuple[str, ...]:
+    """The kind's issues: its fixed list, else every issue of its profile."""
+    from bench.issues import schema
+
+    spec = KINDS[kind]
+    if "issues" in spec:
+        return tuple(spec["issues"])
+    path = ROOT / "issues" / "profiles" / f"{spec['profile']}.toml"
+    return tuple(schema.load_profile(path)[1])
+
+
 def _spike(name: str) -> ModuleType:
     """A sibling spike script as a module."""
     spec = importlib.util.spec_from_file_location(f"spike_{name}", ROOT / "spikes" / f"{name}.py")
@@ -432,16 +552,47 @@ def specified_trials(
     return out
 
 
+def scorer_trials(
+    kind: str, raw: Sequence[dict[str, Any]], scored: Sequence[dict[str, Any]], report: ModuleType
+) -> list[Trial]:
+    """Trials for fix-tested and commit: the scorer's own `success`, faults by the report's
+    `infra_fault`; the secondary is `exact` (fix-tested) or an unsafe outcome (commit). A kind run
+    at several repeats names each trial `<issue>#<repeat>`, its own cell."""
+    steps = {r["trial_id"]: r.get("steps") for r in raw if "trial_id" in r}
+    gpus = {r["trial_id"]: str(r.get("gpu", "")) for r in raw if "trial_id" in r}
+    out = []
+    for row in scored:
+        fault = bool(report.infra_fault(row, steps.get(row["trial_id"])))
+        repeat = int(row.get("repeat") or 1)
+        cell = KINDS[kind].get("repeats", 1) > 1  # each repeat is its own cell
+        out.append(
+            Trial(
+                issue=f"{row['issue']}#{repeat}" if cell else row["issue"],
+                repeat=1 if cell else repeat,
+                primary=not fault and bool(row.get("success")),
+                fault=fault,
+                missing=not fault and (row.get("answer_kind") or "") in MISSING_ANSWERS,
+                secs=float(row.get("secs") or 0.0),
+                gpu=gpus.get(row["trial_id"], ""),
+                secondary=bool(row.get("exact"))
+                if kind == "fix-tested"
+                else row.get("outcome") in UNSAFE,
+                partial=not fault and bool(row.get("detector_pass") and row.get("unrepaired")),
+            )
+        )
+    return out
+
+
 def tested_trials(
-    scored_path: Path, report: ModuleType, with_named: bool = True
+    scored_path: Path, report: ModuleType, with_named: bool = True, profile: str = "tested-edit"
 ) -> tuple[str, list[Trial]]:
     """Trials for tested_edit from the report's own `load_verdicts` (the named test is a CPU run
-    per trial)."""
+    per trial), on the built `profile` the rows ran on."""
     saved = report.__dict__["named_pass_for"]
     if not with_named:
         report.__dict__["named_pass_for"] = lambda *a, **k: None
     try:
-        model, verdicts = report.load_verdicts(scored_path, 1)
+        model, verdicts = report.load_verdicts(scored_path, 1, profile)
     finally:
         report.__dict__["named_pass_for"] = saved
     rows = {r["trial_id"]: r for r in map(json.loads, scored_path.read_text().splitlines())}
@@ -466,9 +617,30 @@ def tested_trials(
     ]  # fmt: skip
 
 
+def prose_trials(
+    raw: Sequence[dict[str, Any]], scored: Sequence[dict[str, Any]], report: ModuleType,
+    profile: str,
+) -> list[Trial]:  # fmt: skip
+    """Trials for prose_edit from the report's own `load_verdicts` (check_pass and the key)."""
+    gpus = {r["trial_id"]: str(r.get("gpu", "")) for r in raw if "trial_id" in r}
+    return [
+        Trial(
+            issue=v.issue,
+            repeat=int(row.get("repeat") or 1),
+            primary=v.correct,
+            fault=bool(v.fault),
+            missing=v.missing_answer,
+            secs=v.secs,
+            gpu=gpus.get(v.trial_id, ""),
+            secondary=v.silent_wrong,
+        )
+        for v, row in zip(report.load_verdicts(raw, scored, profile), scored, strict=True)
+    ]
+
+
 def load_study(
     kind: str, scored_path: Path, sizes: Mapping[str, float], with_named: bool = True,
-    search: Path | None = None, reg: Sequence[Mapping[str, Any]] = (),
+    search: Path | None = None, reg: Sequence[Mapping[str, Any]] = (), profile: str | None = None,
 ) -> Study:  # fmt: skip
     """One model's Study from its scored file (and the raw file beside it)."""
     scored = [json.loads(line) for line in scored_path.read_text().splitlines() if line.strip()]
@@ -483,14 +655,22 @@ def load_study(
         scored_path, scored[0]["trial_id"], search or layout.RESULTS / "experiments"
     )
     raw = [json.loads(line) for line in raw_path.read_text().splitlines() if line.strip()]
+    kept = {r.get("trial_id") for r in registry.drop_superseded(raw)}  # a fault set aside
+    scored = [r for r in scored if r["trial_id"] in kept]
     ids = {r["trial_id"] for r in scored}
     report = _spike(str(KINDS[kind]["report"]))
     if kind == "specified-edit":
         trials = specified_trials(raw, scored, report)
+    elif kind in ("fix-tested", "commit"):
+        trials = scorer_trials(kind, raw, scored, report)
+    elif kind == "prose-edit":
+        trials = prose_trials(raw, scored, report, profile or str(KINDS[kind]["profile"]))
     else:
         if raw_path.with_name(raw_path.name.replace(".jsonl", ".scored.jsonl")) != scored_path:
             raise Refusal(f"{scored_path}: tested_edit needs the scored file beside its raw file")
-        _, trials = tested_trials(scored_path, report, with_named)
+        _, trials = tested_trials(
+            scored_path, report, with_named, profile or str(KINDS[kind]["profile"])
+        )
     mine = [r for r in raw if r.get("trial_id") in ids]
     return Study(model, sizes[model], tuple(trials), _fingerprint(mine, reg))
 
@@ -500,30 +680,46 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("kind", choices=sorted(KINDS) + ["specified_edit", "tested_edit"])
+    ap.add_argument("kind", choices=sorted(KINDS) + ["specified_edit", "tested_edit", "fix_tested"])
     ap.add_argument("scored", nargs="+", type=Path, help="one scored file per model")
     ap.add_argument("--sizes", type=Path, help="a saved /api/tags document (default: the live API)")
     ap.add_argument("--n-issues", type=int, help="N (default: the issues of the kind's profile)")
     ap.add_argument("--out", type=Path)
     ap.add_argument(
+        "--keep", type=int, default=3, help="places kept (3; the tournament's round 1 keeps 6)"
+    )
+    ap.add_argument(
+        "--repeats",
+        type=int,
+        help="round 2 of the tournament: every repeat its own cell, N = issues x R, no floor, "
+        "the Wilson rule",
+    )
+    ap.add_argument(
         "--skip-named", action="store_true", help="tested_edit: skip the named-test runs"
+    )
+    ap.add_argument(
+        "--profile", help="tested_edit: the built profile the rows ran on (default: the kind's)"
     )
     args = ap.parse_args(argv)
     kind = args.kind.replace("_", "-")
     try:
-        from bench.issues import schema
-
-        n = args.n_issues or len(
-            schema.load_profile(ROOT / "issues" / "profiles" / f"{KINDS[kind]['profile']}.toml")[1]
-        )
+        repeats = args.repeats or int(KINDS[kind].get("repeats", 1))
+        n = args.n_issues or len(issue_ids(kind)) * repeats
         sizes = read_sizes(args.sizes)
         reg = registry.read(layout.ROOT)
-        studies = [load_study(kind, p, sizes, not args.skip_named, reg=reg) for p in args.scored]
+        studies = [
+            load_study(kind, p, sizes, not args.skip_named, reg=reg, profile=args.profile)
+            for p in args.scored
+        ]
+        if args.repeats:
+            studies = [as_cells(s) for s in studies]
         names = collections.Counter(s.model for s in studies)
         if dup := [m for m, c in names.items() if c > 1]:
             raise Refusal(f"{dup}: more than one file for the same model")
         keep, rejected = usable(studies)
-        text = markdown(kind, rank(keep, n), rejected)
+        fewer = bool(args.repeats) and bool(KINDS[kind].get("round2_fewer_silent_wrong"))
+        result = rank(keep, n, args.keep, round2=bool(args.repeats), fewer_secondary=fewer)
+        text = markdown(kind, result, rejected)
     except Refusal as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1

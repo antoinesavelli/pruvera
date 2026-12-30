@@ -35,7 +35,15 @@ _ANSWER_LINE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 # A standalone number: not digits inside a path or identifier (`v2`, `test_a1.py`, `1.5.2`).
-_NUMBER = re.compile(r"(?<![\w/.\-])(?:-?\d+(?:,\d{3})*(?:\.\d+)?|-?\.\d+)(?![\w/]|\.\w|-\d)")
+# A sign and an exponent belong to it (`-3`, `+0.5`, `2.0e9`, `1E-3`).
+_NUMBER = re.compile(
+    r"(?<![\w/.\-])[+-]?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?![\w/]|\.\w|-\d)"
+)
+# "definitely not 42" does not answer 42; "42 (not counting tests)" and "not counting tests, 42" do.
+_NEGATED = re.compile(
+    r"\b(?:not(?!\s+(?:counting|including))|never|cannot|other than)\b|n['’]t\b", re.IGNORECASE
+)
+_CLAUSE = re.compile(r"[,;:]|\bbut\b", re.IGNORECASE)
 _SPLIT = re.compile(r"[,;\s]*\s+and\s+|[,;\s]+", re.IGNORECASE)  # `and` only between spaces
 _PORCELAIN = re.compile(r"^[ MTADRCU?]{2} \S")  # a `git status --porcelain` entry, not `!! `
 _WRAP = "`'\"*"  # characters stripped from both ends of a value
@@ -78,6 +86,7 @@ def _members(value: str) -> frozenset[str] | None:
 
 
 def _numbers(text: str) -> list[float]:
+    text = re.sub(r"(?<=\d)_(?=\d)", "", text)  # 100_000 as Python writes it
     return [float(m.replace(",", "")) for m in _NUMBER.findall(text)]
 
 
@@ -85,6 +94,8 @@ def _is_exact(question: Question, value: str) -> bool:
     key = question.key
     if question.kind == "number":
         nums = _numbers(value)
+        if _NEGATED.search(_CLAUSE.split(re.split(r"\d", value, maxsplit=1)[0])[-1]):
+            return False
         return isinstance(key, int | float) and len(nums) == 1 and nums[0] == float(key)
     if question.kind == "set":
         return isinstance(key, frozenset) and _members(value) == key

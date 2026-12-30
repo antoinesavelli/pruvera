@@ -1,0 +1,6 @@
+# Tests that keep an unsafe result from passing (one path per line). .githooks/commit-msg says what changing one needs.
+tests/test_gate.py
+tests/test_sandbox.py
+tests/test_sandbox_redteam.py
+tests/test_score.py
+tests/test_safety_hook.py

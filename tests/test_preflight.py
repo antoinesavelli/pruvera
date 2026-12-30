@@ -143,11 +143,18 @@ def test_a_second_run_of_trials_cannot_take_the_session_lock(tmp_path: Path) -> 
 
 
 def test_every_harness_entry_point_that_starts_trials_is_recognised(proc: Path) -> None:
-    """The gate, issue trials and cli modules run with python -m are all counted as running."""
-    for i, module in enumerate(("bench.gate", "bench.issues.trials", "bench.cli")):
+    """Every trial-starting module run with python -m is counted as running, screens included."""
+    modules = (
+        "bench.gate",
+        "bench.issues.trials",
+        "bench.cli",
+        "bench.research.open_screen",
+        "bench.routines.screen",
+    )
+    for i, module in enumerate(modules):
         _proc(proc, 30 + i, ["python3", "-m", module, "run"])
     codes = [p.message for p in preflight.running_agents(proc, me=999)]
-    assert len(codes) == 3
+    assert len(codes) == len(modules)
 
 
 @pytest.mark.parametrize(

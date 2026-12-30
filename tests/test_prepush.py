@@ -6,12 +6,13 @@ Depends on: pytest; git and bash on PATH. `gitleaks` is stubbed: its own scan is
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-HOOK = Path(__file__).resolve().parents[1] / ".githooks" / "pre-push"
+HOOKS = Path(__file__).resolve().parents[1] / ".githooks"
 DISK = "/srv/some-disk"
 PATHS = f'{{"repo": "{DISK}/Paramo"}}'
 
@@ -52,10 +53,20 @@ def _push(
     config.unlink(missing_ok=True)
     if paths is not None:
         config.write_text(paths)
+    # The hook's own checkout: `repo` holds no hook and no list, as the public line does not.
+    own = tmp_path / "checkout"
+    shutil.copytree(HOOKS, own / ".githooks", dirs_exist_ok=True)
+    (own / "release").mkdir(exist_ok=True)
+    (own / "release" / "private_terms.local.txt").write_text("zebrawood\n")
     env = {**os.environ, "HOME": str(home), "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}
     stdin = f"refs/heads/main {sha} refs/heads/main {'0' * 40}\n"
     return subprocess.run(
-        ["bash", str(HOOK)], cwd=repo, env=env, input=stdin, text=True, capture_output=True
+        ["bash", str(own / ".githooks" / "pre-push")],
+        cwd=repo,
+        env=env,
+        input=stdin,
+        text=True,
+        capture_output=True,
     ).returncode
 
 
@@ -72,6 +83,16 @@ def test_a_clean_history_passes(repo: Path, tmp_path: Path) -> None:
     """Nothing names the disk root, not even a sibling path that starts alike."""
     sha = _commit(repo, "/srv/some-other-disk/x\n")
     assert _push(repo, tmp_path, sha) == 0
+
+
+def test_a_private_term_or_a_local_only_path_blocks(repo: Path, tmp_path: Path) -> None:
+    """The lists come from the hook's checkout, so a push from a copy without them is checked."""
+    assert _push(repo, tmp_path, _commit(repo, "made of ZebraWood\n")) == 1
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    _git(clean, "init", "-q")
+    (clean / "issues").mkdir()
+    assert _push(clean, tmp_path, _commit(clean, "x\n", name="issues/case.toml")) == 1
 
 
 def test_an_old_commit_that_named_the_root_blocks_even_after_it_was_removed(

@@ -13,7 +13,7 @@ from types import ModuleType
 
 import pytest
 
-from bench import bundle, layout, paths, runner
+from bench import bundle, experiment, layout, paths, runner
 from bench.issues import score, trials
 
 
@@ -173,3 +173,21 @@ def test_the_harness_stamp_names_a_commit_and_a_dirty_flag() -> None:
     """The harness state is a non-empty commit id and a boolean dirty flag."""
     commit, dirty = runner.harness_state()
     assert commit and isinstance(dirty, bool)
+
+
+def test_the_register_command_refuses_until_the_fixture_version_is_named(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Unset would record v2, and an id cannot be registered again; a named version goes through."""
+    registered: list[Path] = []
+    monkeypatch.setattr(experiment, "register", lambda spec: registered.append(spec) or {})
+    for unnamed in (None, ""):
+        monkeypatch.delenv(VERSION_ENV, raising=False)
+        if unnamed is not None:
+            monkeypatch.setenv(VERSION_ENV, unnamed)
+        assert experiment.main(["register", "x.toml"]) == 1
+        assert VERSION_ENV in capsys.readouterr().err
+    assert registered == []
+    monkeypatch.setenv(VERSION_ENV, "v2")
+    assert experiment.main(["register", "x.toml"]) == 0
+    assert registered == [Path("x.toml").resolve()]

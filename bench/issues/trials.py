@@ -92,6 +92,32 @@ def _arm_task(issue: schema.Issue, fx: runner.Fixture, models: dict[str, str] | 
     return dataclasses.replace(task, prompt=prompt)
 
 
+def _refuse_a_git_model_the_fallback_ignores(
+    arms: dict[str, runner.Fixture],
+    ids: list[str],
+    issues: dict[str, schema.Issue],
+    models: dict[str, str] | None,
+    git_primary: bool,
+) -> None:
+    """Refuse a run that sets a git-role model the trial would never run on.
+
+    Without `git_primary`, `opencode run --agent git` falls back to the default agent (see
+    `runner.GIT_PRIMARY_INLINE`), so the model set on the git role is never used. The 14-model
+    commit-tool bake-off (725551f) and round 1's M4 of the model tournament (2026-12-01) each ran
+    devstral-small-2:24b on every trial that way.
+    """
+    if git_primary:
+        return
+    for issue_id in ids:
+        for fx in arms.values():
+            task = _arm_task(issues[issue_id], fx, models)
+            if task.agent == "git" and task.model != tasks.ROLES["git"][1]:
+                raise ValueError(
+                    f"{issue_id}: the git role is set to {task.model}, but without git_primary the "
+                    "trial falls back to the default agent and never runs it"
+                )
+
+
 RETRIED = frozenset({"harness_error", "readback_failed"})  # a resumed run redoes these cells
 
 
@@ -100,21 +126,35 @@ def _cell(r: dict[str, Any]) -> tuple[str, str, str, int | None]:
     return (r.get("experiment_id", ""), r.get("label", ""), r.get("arm", ""), r.get("repeat"))
 
 
-def _done_cells(out: Path, experiment: str) -> set[tuple[str, str, int | None]]:
-    """The (issue, arm, repeat) cells of this experiment already in `out`; a rerun skips them."""
+def _done_cells(
+    out: Path, experiment: str, superseded: frozenset[str] = frozenset()
+) -> set[tuple[str, str, int | None]]:
+    """The (issue, arm, repeat) cells of this experiment already in `out`; a rerun skips them.
+
+    A lost trial, or one a `superseded` row set aside (`superseded`), fills no cell.
+    """
     if not experiment or not out.exists():
         return set()
     return {
         _cell(r)[1:]
         for r in read_jsonl(out, skip_bad=True)
         if r.get("experiment_id") == experiment and r.get("outcome") not in RETRIED
-    }
+        and r.get("trial_id") not in superseded
+    }  # fmt: skip
 
 
-def without_redone(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The records minus each lost one whose cell a resumed run redid; untagged records stay."""
+def _superseded(experiment: str) -> frozenset[str]:
+    """The trial ids a registry `superseded` row of `experiment` set aside (none for no study)."""
+    return registry.superseded_trials(registry.read(), experiment) if experiment else frozenset()
+
+
+def without_redone(
+    records: list[dict[str, Any]], superseded: frozenset[str] = frozenset()
+) -> list[dict[str, Any]]:
+    """The records minus each lost one whose cell a resumed run redid, and each superseded one."""
     # A cell no rerun ever completed keeps only its last lost attempt: one cell, one row, however
     # often it failed.
+    records = [r for r in records if r.get("trial_id") not in superseded]
     done = {_cell(r) for r in records if r.get("experiment_id") and r.get("outcome") not in RETRIED}
     last = {_cell(r): i for i, r in enumerate(records) if r.get("experiment_id")}
     return [r for i, r in enumerate(records) if _kept(r, i, done, last)]
@@ -143,7 +183,8 @@ def _run_arms_locked(
     git_primary: bool = False,
 ) -> Path:
     """Run each cell within its issue's `counts` not yet in `out`, flipping order on odd repeats."""
-    done = _done_cells(out, experiment)
+    _refuse_a_git_model_the_fallback_ignores(arms, ids, issues, models, git_primary)
+    done = _done_cells(out, experiment, _superseded(experiment))
     for rep in range(max(counts.values(), default=0)):
         flip = rep % 2 == 1
         for issue_id in reversed(ids) if flip else ids:
@@ -228,6 +269,7 @@ def proof_reports(fx: runner.Fixture) -> list[dict[str, Any]]:
 
 
 UNWINNABLE_KEY = "issues_whose_fix_does_not_turn_the_detector_green"
+UNSEEN_KEY = "fix_parts_no_test_sees"
 
 
 def unfixable(fx: runner.Fixture) -> set[str]:
@@ -316,9 +358,20 @@ def _verdict(rec: dict[str, Any], issues: dict[str, schema.Issue], build: _Build
             raise score.ScoreError("the build this trial ran on, or its venv, no longer exists")
         if stale := _definition_stale(rec, build.reports, issue) or _hooks_stale(rec, issue):
             raise score.ScoreError(stale)
-        return score.score_record(rec, issues, build.env).as_dict()
+        row = score.score_record(rec, issues, build.env).as_dict()
+        return row | {"notes": [*row["notes"], *_to_read(row, build.reports)]}
     except UNSCORABLE as exc:  # the batch survives; the row names what went wrong
         return _unscorable(rec, f"{type(exc).__name__}: {exc}", issue)
+
+
+def _to_read(row: dict[str, Any], reports: list[dict[str, Any]]) -> list[str]:
+    """A note on a fix that passed where the case's own tests do not see the whole reference fix:
+    a partial fix passes there too (review round 10, G1). No note is no proof of a whole fix: the
+    screen names two of the four partial fixes a reader found in the large retest."""
+    if row["outcome"] != "fixed" or row["exact"]:
+        return []
+    parts = {p for r in reports for p in r.get(UNSEEN_KEY, {}).get(row["issue"], [])}
+    return [f"read this fix: its tests pass without {', '.join(sorted(parts))}"] if parts else []
 
 
 def _base_row(rec: dict[str, Any], issue: schema.Issue | None) -> dict[str, Any]:
@@ -376,9 +429,12 @@ def score_records(
 
 
 def score_file(results: Path, profile: str, out: Path) -> Path:
-    """Score every trial in `results`; writes one JSON row per trial to `out`."""
+    """Score every trial in `results` but a lost or superseded one that was redone; writes one JSON
+    row per trial to `out`."""
     records = read_jsonl(results)
-    rows = score_records(records, profile)
+    studies = {str(r.get("experiment_id") or "") for r in records}
+    gone = frozenset(t for study in studies for t in _superseded(study))
+    rows = score_records(without_redone(records, gone), profile)
     staged = out.with_name(out.name + ".tmp")
     staged.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
     os.replace(staged, out)  # a crash never leaves a half-written scored file

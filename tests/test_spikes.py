@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import ast
+import contextlib
 import importlib.util
+import io
+import json
+import random
+import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+
+from bench.stats import wilson
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -270,3 +279,405 @@ def test_the_reliability_spike_passes_its_own_self_test(
     """The reliability self-test (published ICC example, kappa cases, ties) returns 0."""
     assert _load("reliability").self_test() == 0
     assert "FAIL" not in capsys.readouterr().out
+
+
+def test_support_control_judges_replaced_excerpts_into_its_own_cache_and_counts_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A dry run spends nothing; `--spend` sends other lines under the cited numbers, writes the
+    control cache and the ledger only, and prints counts."""
+    pytest.importorskip("yaml")
+    spike = _load("support_control")
+    oj = spike.oj
+    tree = tmp_path / "tree"
+    (tree / "pkg").mkdir(parents=True)
+    (tree / "pkg" / "mod.py").write_text("".join(f"alpha line {i}\n" for i in range(1, 31)))
+    qdir = tmp_path / "q"
+    qdir.mkdir()
+    question = {
+        "id": "d1", "kind": "Trace", "text": "Q?", "no_citation_ok": False,
+        "required": [{"id": "r1", "text": "fact", "anchors": []}],
+        "forbidden": [{"id": "f1", "text": "claim"}],
+    }  # fmt: skip
+    (qdir / "dev.json").write_text(json.dumps({"split": "dev", "seed": 1, "questions": [question]}))
+    text = "The alpha line is shown in pkg/mod.py:5."
+    answers = tmp_path / "answers.jsonl"
+    answers.write_text(json.dumps({"question_id": "d1", "answer_id": "a1", "text": text}) + "\n")
+    monkeypatch.setattr(oj, "LEDGER", tmp_path / "spend.jsonl")
+    monkeypatch.setattr(oj, "JUDGMENTS", tmp_path / "judgments.jsonl")
+    sent: list[str] = []
+    ruling = {
+        "stated": {"r1": True},
+        "made": {"f1": False},
+        "asserted": {},
+        "supported": {"s1": False},
+    }
+
+    def fake(model: str, system: str, prompt: str, budget: float) -> object:
+        sent.append(prompt)
+        return oj.CallResult(json.dumps(ruling), 0.01)
+
+    monkeypatch.setattr(oj, "claude_call", fake)
+    cache = tmp_path / "control.jsonl"
+    argv = ["--model", "m-1", "--answers", str(answers), "--dir", str(qdir), "--tree", str(tree)]
+    argv += ["--cache", str(cache)]
+    assert spike.main(argv) == 0 and sent == [] and not cache.exists()  # a dry run is the default
+    assert "1 with control items" in capsys.readouterr().out
+    assert spike.main([*argv, "--spend"]) == 0
+    (prompt,) = sent
+    shown = set(prompt.split("\n"))
+    assert {f"{n}: alpha line {n}" for n in range(3, 8)}.isdisjoint(shown), "the real lines went"
+    assert sum(line.startswith(("3: ", "4: ", "5: ", "6: ", "7: ")) for line in shown) == 5
+    out = capsys.readouterr().out
+    assert "control items 1, ruled supported 0 (0.000," in out and text not in out
+    assert cache.exists() and (tmp_path / "spend.jsonl").exists()
+    assert not (tmp_path / "judgments.jsonl").exists()
+    with pytest.raises(SystemExit):
+        spike.main([*argv, "--spend", "--dry-run"])
+    with pytest.raises(SystemExit):
+        spike.main([*argv[:-2], "--cache", str(oj.JUDGMENTS)])
+
+
+# --- support_control: one map per file, so a cited number always shows the same text --------
+
+BIG = "".join(f"big line {i}\n" for i in range(1, 301))
+BIG_ANSWER = (
+    "The big value is set in pkg/big.py:10.\n"  # lines 8-12
+    "The big loop is in pkg/big.py:11-12.\n"  # lines 9-14: overlaps the first
+    "The big cache is in pkg/big.py:100.\n"  # lines 98-102
+)
+
+
+def big_tree(tmp_path: Path) -> Path:
+    tree = tmp_path / "tree"
+    (tree / "pkg").mkdir(parents=True)
+    (tree / "pkg" / "big.py").write_text(BIG)
+    return tree
+
+
+def shown(excerpt: str) -> list[tuple[int, int]]:
+    """(cited number, number of the line shown in its place) of an excerpt of `big.py`."""
+    found = re.findall(r"^(\d+): big line (\d+)$", excerpt, re.M)
+    return [(int(n), int(k)) for n, k in found]
+
+
+def test_cited_windows_merge_only_when_they_overlap() -> None:
+    spike = _load("support_control")
+    windows = [range(97, 102), range(7, 12), range(8, 14), range(14, 16)]
+    assert spike.blocks(windows) == [range(7, 14), range(14, 16), range(97, 102)]
+    assert spike.blocks([range(7, 20), range(9, 12)]) == [range(7, 20)]  # nested
+    assert spike.blocks([range(9, 12), range(7, 20)]) == [range(7, 20)]
+
+
+def test_a_file_map_gives_each_block_its_own_disjoint_run_and_is_seeded() -> None:
+    spike = _load("support_control")
+    windows = [range(7, 12), range(8, 14), range(97, 102)]
+    cited = spike.blocks(windows)
+    for seed in range(40):
+        mapping = spike.file_mapping(300, windows, random.Random(seed))
+        assert set(mapping) == {i for w in cited for i in w}
+        runs = []
+        for block in cited:
+            run = [mapping[i] for i in block]
+            assert run == list(range(run[0], run[0] + len(block))), "a run is contiguous"
+            runs.append(set(run))
+        taken = {i for w in cited for i in w}
+        assert all(not r & taken for r in runs), "a run lies inside a cited window"
+        assert not runs[0] & runs[1], "two blocks share a replacement line"
+        assert max(max(r) for r in runs) < 300
+    assert spike.file_mapping(300, windows, random.Random(3)) == spike.file_mapping(
+        300, windows, random.Random(3)
+    )
+    assert spike.file_mapping(15, [range(1, 9)], random.Random(0)) is None  # too short
+
+
+def test_a_replaced_excerpt_keeps_the_header_the_cited_numbers_and_the_cut_note(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("yaml")
+    spike = _load("support_control")
+    (item,), skipped = spike.control_items(
+        big_tree(tmp_path), "The big code is in pkg/big.py lines 10-80.", "a1"
+    )  # 75 lines in the window, 60 shown
+    head, *body, tail = item.excerpt.split("\n")
+    assert head == "== pkg/big.py ==" and skipped == 0
+    assert tail == "... 15 more lines" and len(body) == 60
+    pairs = shown(item.excerpt)
+    assert [n for n, _ in pairs] == list(range(8, 68))
+    run = [k for _, k in pairs]
+    assert run == list(range(run[0], run[0] + 60))
+    assert not set(run) & set(range(8, 83)), "a shown line is inside the cited window"
+
+
+def test_a_cited_number_shows_the_same_text_throughout_an_answers_prompt(tmp_path: Path) -> None:
+    pytest.importorskip("yaml")
+    spike = _load("support_control")
+    items, skipped = spike.control_items(big_tree(tmp_path), BIG_ANSWER, "a1")
+    assert len(items) == 3 and skipped == 0
+    texts: dict[int, set[int]] = {}
+    for item in items:
+        for number, line in shown(item.excerpt):
+            texts.setdefault(number, set()).add(line)
+    assert all(len(v) == 1 for v in texts.values()), "a number shows two different texts"
+    first, second = (dict(shown(i.excerpt)) for i in items[:2])
+    assert set(first) & set(second), "the first two items share cited lines"
+    cited = set(range(8, 15)) | set(range(98, 103))  # every cited window of this answer, file
+    assert set(texts) == cited
+    assert not {k for v in texts.values() for k in v} & cited, "a shown line is in a cited window"
+    runs = {k for v in texts.values() for k in v}
+    assert len(runs) == len(cited), "two cited lines show one line"
+
+
+def test_a_control_is_seeded_by_the_answer_and_the_file_not_by_chance(tmp_path: Path) -> None:
+    pytest.importorskip("yaml")
+    spike = _load("support_control")
+    tree = big_tree(tmp_path)
+    one = [i.excerpt for i in spike.control_items(tree, BIG_ANSWER, "a1")[0]]
+    assert one == [i.excerpt for i in spike.control_items(tree, BIG_ANSWER, "a1")[0]]
+    assert one != [i.excerpt for i in spike.control_items(tree, BIG_ANSWER, "a2")[0]]
+
+
+def test_an_item_whose_file_is_too_short_is_skipped_and_counted(tmp_path: Path) -> None:
+    pytest.importorskip("yaml")
+    spike = _load("support_control")
+    tree = big_tree(tmp_path)
+    (tree / "pkg" / "tiny.py").write_text("".join(f"tiny line {i}\n" for i in range(1, 11)))
+    text = "The tiny thing is in pkg/tiny.py:5.\nThe big value is set in pkg/big.py:10."
+    kept, skipped = spike.control_items(tree, text, "a1")
+    assert (len(kept), skipped) == (1, 1) and kept[0].citation.path == "pkg/big.py"
+    assert spike.control_items(tree, "The tiny thing is in pkg/tiny.py:5.", "a1") == ([], 1)
+
+
+def test_every_file_of_a_multi_file_excerpt_is_replaced_from_its_own_lines(tmp_path: Path) -> None:
+    pytest.importorskip("yaml")
+    spike = _load("support_control")
+    tree = tmp_path / "tree"
+    for where in ("alt", "pkg"):
+        (tree / where).mkdir(parents=True)
+        (tree / where / "m.py").write_text("".join(f"multi {where} {i}\n" for i in range(1, 41)))
+    (item,), _ = spike.control_items(tree, "The multi thing is in m.py:5.", "a1")
+    where = ""
+    seen = {"alt": 0, "pkg": 0}
+    for line in item.excerpt.split("\n"):
+        if line.startswith("== "):
+            where = line.split("/")[0].removeprefix("== ")
+            continue
+        number, text = line.split(": ", 1)
+        assert text.startswith(f"multi {where} "), "a line from another file"
+        assert text != f"multi {where} {number}", "a real line was sent"
+        seen[where] += 1
+    assert seen == {"alt": 5, "pkg": 5}
+
+
+def control_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    text: str,
+    tree: Path,
+    rule: Callable[[list[str]], dict[str, bool]] | None = None,
+) -> tuple[list[str], str]:
+    """One `--spend` run of the spike with a fake judge: (the prompts sent, the printed output)."""
+    spike = _load("support_control")
+    oj = spike.oj
+    qdir = tmp_path / "q"
+    qdir.mkdir(exist_ok=True)
+    question = {
+        "id": "d1", "kind": "Trace", "text": "Q?", "no_citation_ok": False,
+        "required": [{"id": "r1", "text": "fact", "anchors": []}],
+        "forbidden": [{"id": "f1", "text": "claim"}],
+    }  # fmt: skip
+    (qdir / "dev.json").write_text(json.dumps({"split": "dev", "seed": 1, "questions": [question]}))
+    answers = tmp_path / "answers.jsonl"
+    answers.write_text(json.dumps({"question_id": "d1", "answer_id": "a1", "text": text}) + "\n")
+    monkeypatch.setattr(oj, "LEDGER", tmp_path / "spend.jsonl")
+    monkeypatch.setattr(oj, "JUDGMENTS", tmp_path / "judgments.jsonl")
+    sent: list[str] = []
+
+    def fake(model: str, system: str, prompt: str, budget: float) -> object:
+        sent.append(prompt)
+        ids = ast.literal_eval(prompt.rsplit("supported ids: ", 1)[1])
+        ruling = {"stated": {"r1": True}, "made": {"f1": False}, "asserted": {}}
+        ruled = rule(ids) if rule else dict.fromkeys(ids, False)
+        return oj.CallResult(json.dumps({**ruling, "supported": ruled}), 0.01)
+
+    monkeypatch.setattr(oj, "claude_call", fake)
+    argv = ["--model", "m-1", "--answers", str(answers), "--dir", str(qdir), "--tree", str(tree)]
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert spike.main([*argv, "--cache", str(tmp_path / name), "--spend"]) == 0
+    return sent, out.getvalue()
+
+
+def test_two_runs_send_identical_prompts_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("yaml")
+    tree = big_tree(tmp_path)
+    first, _ = control_run(tmp_path, monkeypatch, "one.jsonl", BIG_ANSWER, tree)
+    second, _ = control_run(tmp_path, monkeypatch, "two.jsonl", BIG_ANSWER, tree)
+    assert len(first) == len(second) == 1 and first == second
+
+
+def test_the_skip_count_is_printed_and_an_answer_with_nothing_left_makes_no_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("yaml")
+    tree = big_tree(tmp_path)
+    (tree / "pkg" / "tiny.py").write_text("".join(f"tiny line {i}\n" for i in range(1, 11)))
+    sent, out = control_run(
+        tmp_path, monkeypatch, "c.jsonl", "The tiny thing is in pkg/tiny.py:5.", tree
+    )
+    assert sent == [] and "control items 0" in out and "skipped 1" in out
+    sent, out = control_run(
+        tmp_path,
+        monkeypatch,
+        "d.jsonl",
+        "The tiny thing is in pkg/tiny.py:5.\nThe big value is set in pkg/big.py:10.",
+        tree,
+    )
+    assert len(sent) == 1 and "control items 1" in out and "skipped 1" in out
+
+
+def test_an_item_with_one_file_too_short_is_skipped_and_counted_without_an_error(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("yaml")
+    spike = _load("support_control")
+    tree = tmp_path / "tree"
+    for where, count in (("alt", 40), ("pkg", 7)):  # pkg/m.py has no room for a disjoint run
+        (tree / where).mkdir(parents=True)
+        (tree / where / "m.py").write_text("".join(f"multi {where} {i}\n" for i in range(count)))
+    assert spike.control_items(tree, "The multi thing is in m.py:5.", "a1") == ([], 1)
+
+
+def test_the_seed_depends_on_the_file_as_well_as_the_answer(tmp_path: Path) -> None:
+    pytest.importorskip("yaml")
+    spike = _load("support_control")
+    tree = big_tree(tmp_path)
+    (tree / "pkg" / "other.py").write_text(BIG)
+    text = "The big value is set in pkg/big.py:10.\nThe big value is set in pkg/other.py:10."
+    (one, two), skipped = spike.control_items(tree, text, "a1")
+    assert skipped == 0 and shown(one.excerpt) != shown(two.excerpt)
+
+
+def test_a_symlink_that_looks_like_code_but_leads_to_a_data_file_gives_no_item(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("yaml")
+    spike = _load("support_control")
+    tree = big_tree(tmp_path)
+    (tree / "pkg" / "rows.csv").write_text(BIG)
+    (tree / "pkg" / "view.py").symlink_to(tree / "pkg" / "rows.csv")
+    assert spike.control_items(tree, "The big value is set in pkg/view.py:10.", "a1") == ([], 0)
+
+
+# --- support_control: the word-sharing breakdown ------------------------------------------------
+
+WORDY = "".join(f"alpha line {i}\n" for i in range(1, 41))
+PLAIN = "".join(f"{'beta' if 3 <= i <= 7 else 'gamma'} line {i}\n" for i in range(1, 41))
+SHARING_ANSWER = "The alpha value is in pkg/wordy.py:5.\nThe beta value is in pkg/beta_notes.py:5."
+
+
+def sharing_tree(tmp_path: Path) -> Path:
+    """s1 cites a file whose every line has the claim's word, s2 one whose other lines do not."""
+    tree = tmp_path / "tree"
+    (tree / "pkg").mkdir(parents=True)
+    (tree / "pkg" / "wordy.py").write_text(WORDY)
+    (tree / "pkg" / "beta_notes.py").write_text(PLAIN)
+    return tree
+
+
+def test_only_control_items_whose_shown_lines_share_a_key_token_are_marked(tmp_path: Path) -> None:
+    pytest.importorskip("yaml")
+    spike = _load("support_control")
+    items, skipped = spike.control_items(sharing_tree(tmp_path), SHARING_ANSWER, "a1")
+    assert skipped == 0 and [i.shares for i in items] == [True, False]
+    # The header names `beta_notes.py`, which shares `beta` with the claim; the numbers are digits;
+    # none of them may count, only the shown text.
+    head, *body = items[1].excerpt.split("\n")
+    assert "beta" in head and not any("beta" in line for line in body)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), [(False, True), (True, False), (True, True), (False, False)]
+)
+def test_the_word_sharing_rate_counts_only_word_sharing_items_ruled_true(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: bool, second: bool
+) -> None:
+    """s1 shares a word with its claim, s2 does not: s2 ruled true must not reach the rate."""
+    ruled = {"s1": first, "s2": second}
+    overall = f"control items 2, ruled supported {first + second} ("
+    sharing = f"word-sharing items 1, ruled supported {int(first)} ({float(first):.3f},"
+    tree = sharing_tree(tmp_path)
+    sent, out = control_run(
+        tmp_path, monkeypatch, "c.jsonl", SHARING_ANSWER, tree, lambda ids: dict(ruled)
+    )
+    assert len(sent) == 1 and overall in out and sharing in out
+    # A rerun is a cache hit: no call, the same figures, read from the returned judgment by id.
+    again, out2 = control_run(
+        tmp_path, monkeypatch, "c.jsonl", SHARING_ANSWER, tree, lambda ids: {}
+    )
+    assert again == [] and out2.split("spend")[0] == out.split("spend")[0]
+
+
+def test_the_dry_run_prints_how_many_items_share_a_word_with_the_claim(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pytest.importorskip("yaml")
+    spike = _load("support_control")
+    tree = sharing_tree(tmp_path)
+    qdir = tmp_path / "q"
+    qdir.mkdir()
+    question = {
+        "id": "d1", "kind": "Trace", "text": "Q?", "no_citation_ok": False,
+        "required": [{"id": "r1", "text": "fact", "anchors": []}],
+        "forbidden": [{"id": "f1", "text": "claim"}],
+    }  # fmt: skip
+    (qdir / "dev.json").write_text(json.dumps({"split": "dev", "seed": 1, "questions": [question]}))
+    answers = tmp_path / "answers.jsonl"
+    row = {"question_id": "d1", "answer_id": "a1", "text": SHARING_ANSWER}
+    answers.write_text(json.dumps(row) + "\n")
+    argv = ["--model", "m-1", "--answers", str(answers), "--dir", str(qdir), "--tree", str(tree)]
+    assert spike.main([*argv, "--cache", str(tmp_path / "c.jsonl")]) == 0
+    assert "2 items, 0 skipped; 1 share a key token with the claim" in capsys.readouterr().out
+
+
+def interval(k: int, n: int) -> str:
+    low, high = wilson(k, n)
+    return f"{k / n:.3f}, Wilson 95% [{low:.3f}, {high:.3f}]"
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), [(False, True), (True, False), (True, True), (False, False)]
+)
+def test_the_word_sharing_figures_are_read_by_id_with_their_own_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: bool, second: bool
+) -> None:
+    """Here the non-sharing item is s1 and the sharing one s2; the word-sharing figure has n of 1
+    and the overall one n of 2, so the two intervals differ."""
+    pytest.importorskip("yaml")
+    answer = "The beta value is in pkg/beta_notes.py:5.\nThe alpha value is in pkg/wordy.py:5."
+    tree = sharing_tree(tmp_path)
+    items, _ = _load("support_control").control_items(tree, answer, "a1")
+    assert [i.shares for i in items] == [False, True]
+    ruled = {"s1": first, "s2": second}
+    _, out = control_run(tmp_path, monkeypatch, "c.jsonl", answer, tree, lambda ids: dict(ruled))
+    overall = f"control items 2, ruled supported {first + second} ({interval(first + second, 2)})"
+    sharing = f"word-sharing items 1, ruled supported {int(second)} ({interval(second, 1)})"
+    assert overall in out and sharing in out
+    assert interval(second, 1) != interval(first + second, 2)
+
+
+def test_a_word_past_the_cut_does_not_make_a_control_item_share_with_its_claim(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("yaml")
+    spike = _load("support_control")
+    tree = tmp_path / "tree"
+    (tree / "pkg").mkdir(parents=True)
+    far = "q" * (spike.og.MAX_EXCERPT_CHARS + 10) + " alpha"  # `alpha` lies beyond the cut
+    lines = [f"alpha cited {i}" if 3 <= i <= 7 else far for i in range(1, 41)]
+    (tree / "pkg" / "cut.py").write_text("\n".join(lines) + "\n")
+    (item,), _ = spike.control_items(tree, "The alpha value is in pkg/cut.py:5.", "a1")
+    assert item.shares is False and "alpha" not in item.excerpt.replace("alpha cited", "")

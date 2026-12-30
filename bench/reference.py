@@ -44,6 +44,7 @@ def prepare(repo: Path, rev: str, dest: Path) -> Path:
     commit = export.resolve(repo, rev)
     tree = dest / "tree"
     export.export_commit(repo, commit, tree)
+    export.replace_shell_guard(tree)  # as a fixture build does: its nested bwrap cannot start here
     build.git_base(tree)
     # Hashed once, here: recomputing it from the same tree at every trial would catch nothing.
     manifest = _manifest(tree, commit)

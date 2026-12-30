@@ -6,7 +6,8 @@ through 2 warm-ups and every repeat's shuffled questions, appending to one resul
 skipping cells already recorded. `report` grades the file and prints the tournament table
 (`screen_report`). Design and pre-registration: `plans/RESEARCH_SCREEN.md` (§4 U4, §5).
 Depends on: bench.{jsonl,layout,ledger,modelinfo,preflight,registry,runner},
-bench.research (Question), bench.research.{grade,oracles,screen_report}; a built fixture.
+bench.research (Question), bench.research.{grade,oracles,screen_report}, bench.tuning.clean
+(`--rerun-unclean`); a built fixture.
 """
 
 from __future__ import annotations
@@ -15,13 +16,14 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Sequence, Set
 from pathlib import Path
 from typing import Any
 
 from bench import layout, ledger, modelinfo, preflight, registry, runner
 from bench.jsonl import read_jsonl
 from bench.research import Question, grade, oracles, screen_report
+from bench.tuning import clean
 
 AGENT = "research"
 RESEARCH_MODEL = "gpt-oss:20b-64k"
@@ -83,6 +85,20 @@ def write_questions(out: Path, seed: int, questions: Sequence[Question]) -> None
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+
+
+def chosen_questions(tree: Path, source: Path) -> list[Question]:
+    """The questions of a file made beforehand, each exactly as the tree's oracles give it now.
+
+    A question whose key or wording another fixture produced, or a hand edit changed, is refused.
+    """
+    questions = decode(json.loads(source.read_text()))
+    known = {q.id: q for pool in oracles.pools(tree)[0].values() for q in pool}
+    if bad := sorted({q.id for q in questions if known.get(q.id) != q}):
+        raise Refusal(f"{source}: not questions of this fixture's oracles: {bad[:5]}")
+    if not questions or len({q.id for q in questions}) != len(questions):
+        raise Refusal(f"{source}: no questions, or one twice")
+    return questions
 
 
 def graded_path(out: Path) -> Path:
@@ -192,14 +208,22 @@ def scored_cells(
 
 
 def plan(
-    models: Sequence[str], questions: Sequence[Question], seed: int, repeats: int, out: Path
+    models: Sequence[str],
+    questions: Sequence[Question],
+    seed: int,
+    repeats: int,
+    out: Path,
+    rerun: Set[Cell] = frozenset(),
 ) -> list[tuple[Cell, str]]:
     """What is left to run: per model, its unrecorded cells, behind fresh warm-ups.
+
+    A cell in `rerun` counts as not recorded: it runs again and its new row is appended (the
+    latest row of a cell stands).
 
     A model with scored cells left is warmed up again, so a resumed run does not load it cold
     into a scored trial; a model with nothing left runs nothing.
     """
-    done = recorded(out)
+    done = recorded(out) - rerun
     todo: list[tuple[Cell, str]] = []
     for model in models:
         left = [cp for cp in scored_cells(model, questions, seed, repeats) if cp[0] not in done]
@@ -208,17 +232,18 @@ def plan(
 
 
 def recorded(out: Path) -> set[Cell]:
-    """The cells a results file holds that need no rerun.
+    """The cells whose latest row in a results file needs no rerun.
 
-    A `harness_error` row, or one whose artifact is gone, is a lost cell and is retried.
+    A `harness_error` row, or one whose artifact is gone, is a lost cell and is retried; a cell's
+    latest row stands, so a failed rerun after a good row makes it lost again.
     """
     if not out.exists():
         return set()
+    latest = {(r["arm"], r["label"], int(r["repeat"])): r for r in read_jsonl(out) if r.get("arm")}
     return {
-        (r["arm"], r["label"], int(r["repeat"]))
-        for r in read_jsonl(out)
-        if r.get("arm")
-        and r.get("artifact")
+        cell
+        for cell, r in latest.items()
+        if r.get("artifact")
         and r.get("outcome") != "harness_error"
         and layout.artifact_dir(r.get("artifact", "")).is_dir()
     }
@@ -324,8 +349,11 @@ def run(
     tags: Path | None = None,
     profile: str = "clean",
     experiment: str = "",
+    rerun: Set[Cell] = frozenset(),
+    source: Path | None = None,
 ) -> Path:
-    """Run the screen (resumable); returns the results file.
+    """Run the screen (resumable); returns the results file. Cells in `rerun` run again.
+    `source` is a questions file made beforehand; without it `seed` draws them.
 
     A `+variant` profile, or one that plants holdout issues, is a candidate run: it needs a live
     registration (`experiment`) whose baseline is `clean` and whose candidate is `profile`, as
@@ -346,7 +374,10 @@ def run(
         fx = runner.load_profile(layout.VERSION, profile)
     except FileNotFoundError as exc:
         raise Refusal(f"no such profile {profile!r}: {exc}") from None
-    questions = oracles.draw(fx.tree, seed)
+    questions = chosen_questions(fx.tree, source) if source else oracles.draw(fx.tree, seed)
+    planned = {cp[0] for m in models for cp in scored_cells(m, questions, seed, repeats)}
+    if outside := sorted(set(rerun) - planned):
+        raise Refusal(f"cells to rerun that this run does not plan (other model?): {outside}")
     _checks(out, seed, questions, profile, experiment)
     raw = raw_sizes(models, tags)
     with preflight.session_lock():
@@ -360,7 +391,7 @@ def run(
         record_sizes(out, raw)
         sizes = disk_gib(models, out)
         ordered = sorted(models, key=lambda m: (round(sizes[m], 2), m))
-        todo = plan(ordered, questions, seed, repeats, out)
+        todo = plan(ordered, questions, seed, repeats, out, rerun)
         for i, (cell, prompt) in enumerate(todo, 1):
             _clear(wait, force)
             spec = trial_spec(cell, prompt, experiment)
@@ -395,7 +426,13 @@ def parser() -> argparse.ArgumentParser:
     go.add_argument("--wait", type=float, default=120.0)
     go.add_argument("--force", action="store_true")
     go.add_argument("--profile", default="clean", help="for example clean+<variant>")
+    go.add_argument("--questions", type=Path, help="ask the questions of this file, not a draw")
     go.add_argument("--experiment", default="", help="the registered id a +variant profile needs")
+    go.add_argument(
+        "--rerun-unclean",
+        action="store_true",
+        help="run again the cells the saved `bench.tuning.clean` check flagged",
+    )
     rep = sub.add_parser("report")
     rep.add_argument("out", type=Path)
     rep.add_argument("--research-model", default=RESEARCH_MODEL)
@@ -414,6 +451,7 @@ def main(argv: list[str] | None = None) -> int:
             return dry_run(runner.load_profile(layout.VERSION, "clean").tree, args.seed)
         if args.cmd == "run":
             models = [m for m in args.models.split(",") if m]
+            again = clean.saved_unclean(args.out) if args.rerun_unclean else frozenset()
             run(
                 args.seed,
                 models,
@@ -424,10 +462,12 @@ def main(argv: list[str] | None = None) -> int:
                 args.sizes,
                 args.profile,
                 args.experiment,
+                again,
+                args.questions,
             )
         else:
             print(report(args.out, args.research_model, args.drop, args.keep, args.sizes))
-    except Refusal as exc:
+    except (Refusal, clean.CleanCheckError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
     return 0

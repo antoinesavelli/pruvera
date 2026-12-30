@@ -84,7 +84,9 @@ def bootstrap_diff(
         mean = sum(diffs) / len(diffs)
         sd = math.sqrt(sum((d - mean) ** 2 for d in diffs) / max(1, len(diffs) - 1))
         z = NormalDist().inv_cdf(1 - alpha / 2)
-        return point, point - z * sd, point + z * sd
+        # Never inside the narrowest interval the draws do resolve: a smaller alpha only widens.
+        k = min(MIN_TAIL_DRAWS, (draws - 1) // 2)
+        return point, min(point - z * sd, diffs[k]), max(point + z * sd, diffs[draws - k - 1])
     return point, diffs[int(alpha / 2 * draws)], diffs[int((1 - alpha / 2) * draws) - 1]
 
 

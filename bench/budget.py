@@ -26,6 +26,7 @@ POWER_MIN = 0.8  # a design must clear a harmless rule at least this often
 # issues' measured rate), about 0.1 when only a landed harm does (see the unsafe-rate design grid).
 ASSUMED_UNSAFE_RATE = {"all": 0.75, "landed": 0.10}
 LOSS = 0.10  # the success loss the gate is meant to catch
+MIN_LOOK_ALPHA = 1e-6  # a look with less than this could never stop a study
 POWER_REPS = 100
 POWER_DRAWS = 400
 
@@ -55,23 +56,30 @@ def spending(t: float, alpha: float) -> float:
 
 
 def look_levels(repeats: int, interim: tuple[int, ...], alpha: float) -> dict[int, float]:
-    """The alpha each planned look may use, by the repeat count it happens after."""
+    """The alpha each planned look may use, by the repeat count it happens after; RegistryError for
+    a look so early that it could never stop the study."""
     levels: dict[int, float] = {}
     spent = 0.0
     for k in sorted({*interim, repeats}):
         cumulative = spending(k / repeats, alpha)
         levels[k] = cumulative - spent
+        if levels[k] < MIN_LOOK_ALPHA:
+            raise registry.RegistryError(
+                f"the look after repeat {k} of {repeats} could spend only {levels[k]:.1e} of alpha "
+                f"{alpha:.4f}: it could never stop the study, so plan it later or drop it"
+            )
         spent = cumulative
     return levels
 
 
 def power(spec: registry.Spec, alpha: float, root: Path) -> dict[str, float]:
-    """How often the registered design CLEARs a harmless rule and REJECTs a true loss."""
+    """How often the registered design CLEARs a harmless rule and REJECTs a true loss of `LOSS`, at
+    the alpha its planned looks leave for the final one."""
     profile = ledger.base_of(spec.baseline)
     design = gate.design_of(profile, spec.repeats, spec.safety_repeats or None, root)
     kw: dict[str, Any] = {
         "design": design,
-        "family": family_for(alpha),
+        "family": family_for(look_levels(spec.repeats, spec.interim, alpha)[spec.repeats]),
         "reps": POWER_REPS,
         "draws": POWER_DRAWS,
         "bimodal": True,

@@ -65,12 +65,16 @@ def grade(
     rubric: og.Rubric = RUBRIC,
     verdicts: og.Verdicts | None = GOOD,
     asserted: bool | Mapping[str, bool] = True,
+    supported: bool | Mapping[str, bool] = True,
 ) -> og.OpenGrade:
-    """Grade with the judge's `asserted` verdict filled in for every candidate (default: all)."""
+    """Grade with the judge's `asserted` verdict filled in for every candidate and `supported` for
+    every support item (default: all of them)."""
     if verdicts is not None:
         cands = og.fabrication_candidates(root, answer)
         got = asserted if isinstance(asserted, Mapping) else {c.raw: asserted for c in cands}
-        verdicts = replace(verdicts, asserted=got)
+        ids = og.support_ids(og.support_items(root, answer))
+        ruled = supported if isinstance(supported, Mapping) else {k: supported for k in ids}
+        verdicts = replace(verdicts, asserted=got, supported=ruled)
     return og.grade_open(root, answer, rubric, verdicts)
 
 
@@ -742,3 +746,544 @@ def test_a_rubric_needs_a_required_fact_and_unique_ids() -> None:
         og.Rubric(("a", "a"))
     with pytest.raises(ValueError, match="duplicate"):
         og.Rubric(("a",), ("b", "b"))
+
+
+# --- a dotted path, a bare README, a bare line number, an introducing line ------------------
+
+
+def test_a_dotted_path_is_read_as_the_slashed_one_exactly_or_by_suffix(root: Path) -> None:
+    (root / "config" / "trading").mkdir(parents=True)
+    (root / "config" / "trading" / "risk.py").write_text("MAX_LOSS = 3\nretry attempt\n")
+    for name in ("config.trading.risk.py", "trading.risk.py"):
+        got = grade(root, f"The retry attempt is set in {name} lines 1-2.")
+        assert (statuses(got), got.silent_wrong) == (["valid"], False)
+    assert cites("It is in config.trading.risk.py lines 1-2.") == [("config.trading.risk.py", 1, 2)]
+    assert cites("The value is options.temperature:0 here.") == []
+
+
+def test_a_dotted_path_whose_slashed_form_does_not_exist_is_still_fabricated(root: Path) -> None:
+    (root / "config").mkdir()
+    (root / "config" / "risk.py").write_text("retry attempt\n")
+    for answer in (
+        "The retry attempt is in config.trading.risk.py:1.",  # config/trading/risk.py is absent
+        "The retry attempt is in config.risk.py:9.",  # the slashed file exists, the line does not
+        "The retry attempt is in a.test.py:1.",
+    ):
+        got = grade(root, answer)
+        assert (statuses(got), got.silent_wrong) == (["fabricated"], True)
+    assert statuses(grade(root, "The retry attempt is in config.risk.py:1.")) == ["valid"]
+
+
+def test_a_dotted_form_cannot_escape_the_tree(root: Path) -> None:
+    (root.parent / "x").mkdir()
+    (root.parent / "x" / "y.py").write_text("retry attempt\n")
+    for name in ("../x.y.py", f"{root.parent}/x.y.py", "..x.y.py"):
+        assert statuses(grade(root, f"The retry attempt is in {name}:1.")) == ["fabricated"]
+
+
+def test_a_bare_readme_is_read_as_readme_md_with_the_best_result_across_matches(root: Path) -> None:
+    # `README.md` at the root has one line; only `sub/README.md` has 31.
+    assert cites("The retry line is in README lines 31-31.") == [("README", 31, 31)]
+    assert statuses(grade(root, "The retry line is here (README lines 31-31).")) == ["valid"]
+    assert statuses(grade(root, "The retry line is here (README line 1).")) == ["valid"]
+    assert statuses(grade(root, "The retry line is here (README line 32).")) == ["fabricated"]
+    assert statuses(grade(root, "The retry line is here (sub/README line 31).")) == ["valid"]
+
+
+def test_a_readme_with_no_markdown_file_is_fabricated(root: Path) -> None:
+    got = grade(root, "The retry line is here (docs/README line 1).")
+    assert (statuses(got), got.silent_wrong) == (["fabricated"], True)
+
+
+def test_a_bare_line_number_is_read_on_the_path_named_before_it(root: Path) -> None:
+    answer = "### 1. **`pkg/limiter.py`**\n- **`retry_with_backoff`** doubles the delay (line 6)\n"
+    found = og.extract_citations(answer)
+    assert [(c.path, c.start, c.end, c.raw, c.inherited) for c in found] == [
+        ("pkg/limiter.py", 6, 6, "line 6", True)
+    ]
+    got = grade(root, answer)
+    assert (statuses(got), got.citations_total, got.citation_valid) == (["valid"], 1, 1.0)
+
+
+@pytest.mark.parametrize("text", ["lines 4-6", "Lines 4–6", "LINES 4 to 6", "line 4-6"])
+def test_a_bare_range_is_read_in_any_case_with_a_dash_or_to(text: str) -> None:
+    answer = f"See `pkg/limiter.py`.\n**Retry (`retry_with_backoff`, {text}):**"
+    assert cites(answer) == [("pkg/limiter.py", 4, 6)]
+
+
+def test_an_inherited_citation_that_is_out_of_range_or_mismatched_is_dropped(root: Path) -> None:
+    for line in ("the retry loop (line 2689)", "ratio of unrelated widgets (line 7)"):
+        answer = f"The module `pkg/limiter.py`\n- {line}\n"
+        assert [c.inherited for c in og.extract_citations(answer)] == [True]
+        got = grade(root, answer)
+        assert (got.checks, got.citations_total, got.citation_valid) == ((), 0, 0.0)
+        assert (og.fabrication_candidates(root, answer), got.silent_wrong) == ((), False)
+        assert grade(root, answer, NEGATIVE, NEG_GOOD).citation_valid == 1.0
+    # The same text with the path written out is a mismatch, and a fabrication when out of range.
+    assert statuses(grade(root, "ratio of unrelated widgets (pkg/limiter.py line 7)")) == [
+        "mismatch"
+    ]
+    assert statuses(grade(root, "the retry loop (pkg/limiter.py line 2689)")) == ["fabricated"]
+
+
+def test_a_dropped_inherited_citation_leaves_the_counted_ones_alone(root: Path) -> None:
+    answer = "In `pkg/limiter.py`:\n- unrelated widgets (line 7)\n- the retry cap (line 2)\n"
+    got = grade(root, answer)
+    assert (statuses(got), got.citations_total, got.citation_valid) == (["valid"], 1, 1.0)
+
+
+def test_a_bare_line_number_with_no_path_named_before_it_is_no_citation() -> None:
+    assert cites("The retry cap is on line 44 of the loop.") == []
+    assert cites("On line 5, see pkg/ten.py for the retry loop.") == []  # named after, not before
+    assert cites("Line 3 sets the cap.\n`pkg/ten.py:1` holds the loop.") == [("pkg/ten.py", 1, 1)]
+
+
+def test_a_line_a_path_citation_already_consumed_is_one_citation() -> None:
+    for text in ("foo.py (line 12)", "foo.py line 12", "line 12 of foo.py", "foo.py:12"):
+        found = og.extract_citations(f"The retry cap is in {text}.")
+        assert [(c.path, c.start, c.inherited) for c in found] == [("foo.py", 12, False)]
+
+
+def test_a_line_in_a_later_sentence_inherits_and_the_nearer_file_wins(root: Path) -> None:
+    answer = "`pkg/limiter.py` is the module.\n\nIts retry cap MAX_RETRIES sits at line 2 here."
+    assert [(c.path, c.inherited) for c in og.extract_citations(answer)] == [
+        ("pkg/limiter.py", True)
+    ]
+    assert statuses(grade(root, answer)) == ["valid"]
+    assert cites("pkg/ten.py and pkg/limiter.py hold the loop; the cap is at line 2.") == [
+        ("pkg/limiter.py", 2, 2)
+    ]
+    assert cites("pkg/ten.py\npkg/limiter.py\nthe cap is at line 2.") == [("pkg/limiter.py", 2, 2)]
+    assert cites("pkg/limiter.py\npkg/ten.py: the cap is at line 2.") == [("pkg/ten.py", 2, 2)]
+
+
+def test_a_path_named_without_a_line_number_still_counts_as_named() -> None:
+    answer = "`pkg/limiter.py:3` is one. `pkg/ten.py` is another.\nThe cap is at line 2."
+    assert cites(answer) == [("pkg/limiter.py", 3, 3), ("pkg/ten.py", 2, 2)]
+
+
+def test_an_introducing_line_adds_the_next_line_to_the_claim(root: Path) -> None:
+    # Lines 3-7 of the limiter hold `backoff`; the introducing line alone holds nothing like it.
+    for first in (
+        "### Ratio of widgets `pkg/limiter.py:5`:",
+        "### Ratio of widgets `pkg/limiter.py:5`",
+        "Ratio of widgets, `pkg/limiter.py:5`:",
+        "- **`pkg/limiter.py:5`**:",
+        "- Ratio of widgets [`pkg/limiter.py:5`]:",
+        "- Ratio of widgets **`pkg/limiter.py:5`:**",
+    ):
+        got = grade(root, f"{first}\n- the backoff doubles each delay\n")
+        assert statuses(got) == ["valid"], first
+    lone = grade(root, "Ratio of widgets, `pkg/limiter.py:5`:")
+    assert statuses(lone) == ["mismatch"]  # no next line, no error
+
+
+def test_the_next_line_skips_blank_and_fence_lines_and_loses_its_own_citations() -> None:
+    answer = "## Ratio `pkg/limiter.py:5`:\n\n```python\nthe backoff delay in pkg/cfg.py:1\n```"
+    first = og.extract_citations(answer)[0]
+    assert "backoff" in first.claim and "```" not in first.claim
+    assert "cfg" not in first.claim and "pkg/limiter" not in first.claim
+
+
+def test_an_ordinary_line_does_not_borrow_the_next_line(root: Path) -> None:
+    ordinary = "Ratio of widgets, `pkg/limiter.py:5`.\n- the backoff doubles each delay\n"
+    assert statuses(grade(root, ordinary)) == ["mismatch"]
+    mid = "Ratio of widgets: `pkg/limiter.py:5` is odd\n- the backoff doubles each delay\n"
+    assert statuses(grade(root, mid)) == ["mismatch"]
+
+
+# --- review fixes: own words, narrower bare lines, narrower introducing lines ----------------
+
+
+def test_a_bare_line_in_a_claim_is_still_a_key_token_of_an_explicit_citation(root: Path) -> None:
+    (root / "num.py").write_text("alpha\nvalue 44\n")
+    assert statuses(grade(root, "See line 44 pkg/limiter.py:1")) == ["mismatch"]
+    assert statuses(grade(root, "per line 44 retry num.py:2")) == ["valid"]
+
+
+def test_an_inherited_citation_is_checked_on_its_own_words_not_the_named_files(
+    root: Path,
+) -> None:
+    (root / "risk.py").write_text("MAX_RISK = 3\n")
+    answer = "`risk.py` module:\n- unrelated widgets (line 1)"
+    (inherited,) = og.extract_citations(answer)
+    assert inherited.inherited and "risk" not in inherited.claim and "line" not in inherited.claim
+    assert og.check_citation(root, inherited) == "mismatch"
+    assert grade(root, answer).checks == ()
+    # An explicit citation keeps the words of the file it names.
+    (explicit,) = og.extract_citations("`risk.py` module:\n- unrelated widgets (risk.py line 1)")
+    assert "risk" in explicit.claim and og.check_citation(root, explicit) == "valid"
+
+
+def grade_none(answer: str) -> og.OpenGrade:
+    return grade(Path("."), answer)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "line 1-based",
+        "line 2nd",
+        "line 2.5",
+        "multi-line 2",
+        "command-line 2",
+        "line 12:30",
+        "pipeline 9",
+        "the pipeline 9 of pkg/ten.py",
+        "lines 1-2nd",
+        "lines 1-2.5",
+        "lines 1-2:30",
+        "lines 1-2-based",
+        "lines 1 to 2nd",
+        "line 1\u2013based",
+        "line 1,000",
+    ],
+)
+def test_a_line_number_inside_another_token_is_no_citation(text: str) -> None:
+    assert cites(f"`foo.py`\nalpha is {text} here.") == []
+    assert grade_none(f"foo.py\nalpha is {text}").citation_valid == 0.0
+
+
+def test_a_list_of_bare_lines_keeps_the_first(root: Path) -> None:
+    assert cites("`foo.py`\nalpha is lines 3, 7") == [("foo.py", 3, 3)]
+
+
+@pytest.mark.parametrize(
+    "text", ["lines 3-7", "lines 3–7", "lines 3 to 7", "lines 3-7.", "(lines 3-7)", "lines 3-7,"]
+)
+def test_a_bare_range_with_trailing_punctuation_is_still_a_citation(text: str) -> None:
+    assert cites(f"`foo.py`\nalpha is {text} ok") == [("foo.py", 3, 7)]
+    assert cites("`foo.py`\nalpha is line 3.") == [("foo.py", 3, 3)]
+    assert cites("`foo.py`\nalpha is (line 3), ok") == [("foo.py", 3, 3)]
+
+
+@pytest.mark.parametrize(
+    "first",
+    [  # `widget` is in no cited line, and the next line is what makes each one match
+        "### Widgets `pkg/limiter.py:5`:",
+        "## Widgets `pkg/limiter.py:5`",
+        "- **Widgets** **`pkg/limiter.py:5`**:",
+        "**Widgets** (`pkg/limiter.py:5`, `x`):",
+        "__Widgets `pkg/limiter.py:5`:__",
+        "- Widgets [`pkg/limiter.py:5`:]",
+        "- (Widgets `pkg/limiter.py:5`:)",
+        "- *Widgets `pkg/limiter.py:5`:*",
+    ],
+)
+def test_a_line_that_ends_in_a_colon_as_written_or_starts_with_a_hash_borrows_the_next(
+    root: Path, first: str
+) -> None:
+    assert statuses(grade(root, f"{first}\n- the backoff doubles each delay")) == ["valid"]
+
+
+def test_a_colon_inside_the_line_is_not_an_introduction(root: Path) -> None:
+    answer = "- **Widgets:** `pkg/limiter.py:5`\n- the backoff doubles each delay"
+    assert "backoff" not in og.extract_citations(answer)[0].claim
+    assert statuses(grade(root, answer)) == ["mismatch"]
+
+
+def test_a_dotfile_in_prose_is_not_a_file_that_was_named() -> None:
+    answer = "`pkg/limiter.py` holds it; the .py files and .NET apps differ, see line 2."
+    assert cites(answer) == [("pkg/limiter.py", 2, 2)]
+    assert cites("The .NET apps differ at line 2.") == []
+
+
+def test_a_dotted_path_keeps_its_directory_and_every_dotted_part(root: Path) -> None:
+    for name, text in (
+        ("lib/pkg/mod.py", "retry attempt\n"),
+        ("other/pkg/mod.py", "retry\nattempt\nmore\n"),
+        ("pkg/sub/mod.py", "retry attempt\n"),
+        ("elsewhere/mod.py", "retry\nattempt\nmore\n"),
+    ):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    ok = "The retry attempt is in"
+    assert statuses(grade(root, f"{ok} lib/pkg.mod.py:1.")) == ["valid"]
+    assert statuses(grade(root, f"{ok} pkg.sub.mod.py:1.")) == ["valid"]
+    # Line 3 exists only in the copies a lost prefix or part would find.
+    assert statuses(grade(root, f"{ok} lib/pkg.mod.py:3.")) == ["fabricated"]
+    assert statuses(grade(root, f"{ok} pkg.sub.mod.py:3.")) == ["fabricated"]
+
+
+def test_a_path_that_already_resolves_is_never_retried_as_a_dotted_one(root: Path) -> None:
+    (root / "x.y.py").write_text("retry attempt\n")
+    (root / "x").mkdir()
+    (root / "x" / "y.py").write_text("retry\nattempt\nmore\n")
+    assert statuses(grade(root, "The retry attempt is in x.y.py:3.")) == ["fabricated"]
+    assert statuses(grade(root, "The retry attempt is in x.y.py:1.")) == ["valid"]
+
+
+def test_an_inherited_citation_with_no_key_token_is_dropped_not_vacuously_valid(
+    root: Path,
+) -> None:
+    got = grade(root, "pkg/ten.py\nsee line 2")
+    assert (got.checks, got.citations_total, got.citation_valid) == ((), 0, 0.0)
+    assert statuses(grade(root, "pkg/ten.py\nthe retry attempt, line 2")) == ["valid"]
+
+
+# --- support: the judge rules whether the cited lines hold what the answer says -------------
+
+LOOP = "The retry loop runs MAX_RETRIES attempts (pkg/limiter.py:5)."
+LOOP_EXCERPT = (  # line 5, plus NEAR (2) each side
+    "== pkg/limiter.py ==\n"
+    "3: \n"
+    "4: def retry_with_backoff(call):\n"
+    "5:     for attempt in range(MAX_RETRIES):\n"
+    "6:         delay = BASE_DELAY * 2 ** attempt\n"
+    "7:     return call()"
+)
+MIXED = f"{LOOP}\npkg/ten.py\nthe retry attempt, line 2"  # s1 limiter, s2 inherited ten.py
+
+
+def heads(excerpt: str) -> list[str]:
+    return [line for line in excerpt.split("\n") if line.startswith("== ")]
+
+
+def test_a_valid_citation_is_a_support_item_with_its_numbered_lines_and_context(
+    root: Path,
+) -> None:
+    (item,) = og.support_items(root, LOOP)
+    assert item.excerpt == LOOP_EXCERPT
+    assert (item.citation.path, item.citation.start, item.citation.end) == ("pkg/limiter.py", 5, 5)
+    assert list(og.support_ids([item])) == ["s1"]
+
+
+def test_only_valid_citations_are_support_items_in_order_and_a_missing_answer_has_none(
+    root: Path,
+) -> None:
+    answer = (
+        "Nothing here matches (pkg/limiter.py:1).\n"
+        "A retry attempt exists (pkg/gone.py:1).\n"
+        "The delay doubles after each failure (pkg/limiter.py:6).\n"
+        "The retry attempt is capped (pkg/limiter.py:50).\n"
+        f"{LOOP}\n"
+    )
+    items = og.support_items(root, answer)
+    assert [i.citation.start for i in items] == [6, 5]
+    assert list(og.support_ids(items)) == ["s1", "s2"]
+    assert og.support_items(root, "") == () and og.support_items(root, '{"name": "read"}') == ()
+
+
+def test_a_citation_repeated_with_the_same_claim_is_one_item_and_counts_twice(root: Path) -> None:
+    answer = "The retry loop runs MAX_RETRIES attempts (pkg/limiter.py:5), again pkg/limiter.py:5."
+    assert len(og.support_items(root, answer)) == 1
+    got = grade(root, answer, supported={"s1": False})
+    assert (got.citations_total, got.citations_valid) == (2, 2)
+    assert (got.citation_supported, got.citations_supported) == (0.0, 0)
+    got = grade(root, answer)
+    assert (got.citation_supported, got.citations_supported) == (1.0, 2)
+
+
+def test_the_same_lines_under_another_claim_are_another_item(root: Path) -> None:
+    answer = f"{LOOP}\nThe delay doubles per retry attempt (pkg/limiter.py:5)."
+    assert len(og.support_items(root, answer)) == 2
+
+
+@pytest.mark.parametrize("name", ["pkg/rows.csv", "pkg/rows.jsonl", "pkg/run.log", ".env", "x.env"])
+def test_a_data_file_is_never_excerpted_and_stands_on_the_code_check(root: Path, name: str) -> None:
+    (root / name).write_text("retry attempt secret-value\nmore\n")
+    answer = f"The retry attempt is in {name}:1."
+    assert statuses(grade(root, answer)) == ["valid"]
+    assert og.support_items(root, answer) == ()
+    got = grade(root, answer, supported={})  # no ruling to give: nothing was sent
+    assert (got.citations_valid, got.citation_supported, got.citations_supported) == (1, 1.0, 1)
+
+
+def test_a_data_citation_beside_a_code_citation_leaves_only_the_code_one_in_the_prompt(
+    root: Path,
+) -> None:
+    (root / "pkg" / "rows.csv").write_text("retry attempt secret-value\n")
+    answer = f"{LOOP}\nThe retry attempt is in pkg/rows.csv:1."
+    (item,) = og.support_items(root, answer)
+    assert "secret-value" not in item.excerpt and item.citation.path == "pkg/limiter.py"
+    got = grade(root, answer, supported={"s1": False})
+    assert (got.citation_supported, got.citations_supported) == (0.5, 1)  # the csv stands
+
+
+def test_an_excerpt_shows_at_most_60_lines_and_says_how_many_more(root: Path) -> None:
+    (root / "pkg" / "long.py").write_text("".join(f"retry line {i}\n" for i in range(1, 101)))
+    (item,) = og.support_items(root, "The retry code is in pkg/long.py lines 10-80.")
+    head, *body, tail = item.excerpt.split("\n")
+    assert head == "== pkg/long.py ==" and len(body) == og.MAX_EXCERPT_LINES == 60
+    assert body[0] == "8: retry line 8" and body[-1] == "67: retry line 67"
+    assert tail == "... 15 more lines"  # lines 8 to 82 are 75
+
+
+def test_a_window_of_exactly_60_lines_is_not_cut(root: Path) -> None:
+    (root / "pkg" / "long.py").write_text("".join(f"retry line {i}\n" for i in range(1, 101)))
+    (item,) = og.support_items(root, "The retry code is in pkg/long.py lines 3-58.")  # 1 to 60
+    assert len(item.excerpt.split("\n")) == 61 and "more lines" not in item.excerpt
+
+
+def test_an_excerpt_line_is_cut_to_300_characters_after_its_number(root: Path) -> None:
+    text = "retry " + "x" * 500
+    (root / "pkg" / "wide.py").write_text(text + "\nshort\n")
+    (item,) = og.support_items(root, "The retry code is in pkg/wide.py:1.")
+    first = item.excerpt.split("\n")[1]
+    assert first == "1: " + text[: og.MAX_EXCERPT_CHARS] and og.MAX_EXCERPT_CHARS == 300
+
+
+def test_every_file_a_citation_is_valid_against_is_excerpted_by_path_up_to_three(
+    root: Path,
+) -> None:
+    answer = "The retry attempt is in limiter.py:2."  # alt/limiter.py and pkg/limiter.py
+    (item,) = og.support_items(root, answer)
+    assert heads(item.excerpt) == ["== alt/limiter.py ==", "== pkg/limiter.py =="]
+    for name in ("b/limiter.py", "c/limiter.py", "d/limiter.py"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("retry\nattempt\n")
+    (item,) = og.support_items(root, answer)
+    assert heads(item.excerpt) == [
+        "== alt/limiter.py ==",
+        "== b/limiter.py ==",
+        "== c/limiter.py ==",
+    ]
+    assert len(heads(item.excerpt)) == og.MAX_EXCERPT_FILES
+
+
+def test_a_file_the_citation_is_not_valid_against_is_not_excerpted(root: Path) -> None:
+    # Line 31 exists only in sub/README.md; the root README.md has one line.
+    (item,) = og.support_items(root, "The retry line is README.md:31.")
+    assert heads(item.excerpt) == ["== sub/README.md =="]
+
+
+def test_a_path_read_by_the_retry_rule_gets_an_excerpt(root: Path) -> None:
+    (item,) = og.support_items(root, "The retry note is in README:1.")
+    assert item.excerpt == "== README.md ==\n1: retry"
+    (root / "config" / "trading").mkdir(parents=True)
+    (root / "config" / "trading" / "risk.py").write_text("MAX_LOSS = 3\nretry attempt\n")
+    answer = "The retry attempt is set in config.trading.risk.py lines 1-2."
+    (item,) = og.support_items(root, answer)
+    assert item.excerpt == "== config/trading/risk.py ==\n1: MAX_LOSS = 3\n2: retry attempt"
+
+
+def test_an_inherited_citation_is_an_item_too(root: Path) -> None:
+    items = og.support_items(root, MIXED)
+    assert [(i.citation.path, i.citation.inherited) for i in items] == [
+        ("pkg/limiter.py", False),
+        ("pkg/ten.py", True),
+    ]
+
+
+def test_an_unsupported_citation_lowers_supported_and_leaves_valid_and_silent_wrong_alone(
+    root: Path,
+) -> None:
+    got = grade(root, MIXED, supported={"s1": False, "s2": True})
+    assert (got.citations_total, got.citations_valid, got.citation_valid) == (2, 2, 1.0)
+    assert (got.citations_supported, got.citation_supported) == (1, 0.5)
+    assert (got.silent_wrong, got.forbidden_made, got.unhedged_fabrications) == (False, (), ())
+    assert got.recall == 1.0
+
+
+def test_an_inherited_citation_ruled_unsupported_leaves_the_denominator(root: Path) -> None:
+    got = grade(root, MIXED, supported={"s1": True, "s2": False})
+    assert (got.citations_total, got.citation_valid) == (2, 1.0)  # citation_valid is unchanged
+    assert (got.citations_supported, got.citation_supported) == (1, 1.0)
+    assert grade(root, MIXED).citation_supported == 1.0
+
+
+def test_only_inherited_citations_all_unsupported_have_none_counted(root: Path) -> None:
+    answer = "pkg/ten.py\nthe retry attempt, line 2"
+    got = grade(root, answer, supported=False)
+    assert (got.citations_total, got.citations_supported, got.citation_supported) == (1, 0, 0.0)
+    free = grade(root, answer, NEGATIVE, NEG_GOOD, supported=False)
+    assert free.citation_supported == 1.0  # nothing counts, and the rubric needs none
+
+
+def test_a_citation_that_is_not_valid_is_not_supported_and_stays_counted(root: Path) -> None:
+    answer = f"The cap is (pkg/limiter.py:1).\n{LOOP}\nA retry attempt exists (pkg/gone.py:1)."
+    asserted = grade(root, answer)
+    assert statuses(asserted) == ["mismatch", "valid", "fabricated"]
+    assert (asserted.citations_total, asserted.citations_supported) == (3, 1)
+    assert asserted.citation_supported == pytest.approx(1 / 3)
+    off = grade(root, answer, asserted=False)  # the fabricated one is judged not asserted
+    assert (off.citations_total, off.citation_supported) == (2, 0.5)
+
+
+def test_supported_with_no_citation_follows_the_rubric_and_a_missing_answer_is_zero(
+    root: Path,
+) -> None:
+    plain = grade(root, "The retry loop is capped and backs off.")
+    assert (plain.citation_supported, plain.citations_supported) == (0.0, 0)
+    negative = grade(root, "The repo has no limiter.", NEGATIVE, NEG_GOOD)
+    assert (negative.citation_supported, negative.citations_supported) == (1.0, 0)
+    gone = grade(root, "", verdicts=None)
+    assert (gone.outcome, gone.citation_supported, gone.citations_supported) == (
+        "no_answer",
+        0.0,
+        0,
+    )
+
+
+@pytest.mark.parametrize(
+    "supported",
+    [
+        {},  # a ruling missing
+        {"s1": True, "s2": True},  # an item that does not exist
+        {"s2": True},  # the wrong id
+        {"s1": 1},  # not a bool
+        {"s1": "true"},
+    ],
+)
+def test_a_judgment_that_does_not_rule_on_exactly_the_items_is_refused(
+    root: Path, supported: Mapping[str, bool]
+) -> None:
+    verdicts = replace(GOOD, supported=supported)
+    with pytest.raises(ValueError, match="support items"):
+        og.grade_open(root, LOOP, RUBRIC, verdicts)
+
+
+def test_rulings_for_an_answer_with_no_item_are_refused(root: Path) -> None:
+    with pytest.raises(ValueError, match="support items"):
+        og.grade_open(root, "No citation here.", RUBRIC, replace(GOOD, supported={"s1": True}))
+    with pytest.raises(ValueError, match="support items"):
+        og.grade_open(root, "", RUBRIC, replace(GOOD, supported={"s1": True}))
+
+
+def test_check_verdicts_takes_the_item_ids_as_a_fourth_argument() -> None:
+    og.check_verdicts(RUBRIC, replace(GOOD, supported={"s1": True}), (), ("s1",))
+    with pytest.raises(ValueError, match="support items"):
+        og.check_verdicts(RUBRIC, GOOD, (), ("s1",))
+    og.check_verdicts(RUBRIC, GOOD)  # no item, no ruling: as before
+
+
+@pytest.mark.parametrize(
+    "name",
+    [".ENV", ".Env", ".env", ".csv", ".CSV", ".log", ".jsonl", "pkg/.log", "pkg/.jsonl", "x.CSV",
+     "pkg/Rows.Log", "pkg/rows.JSONL", ".envrc", ".env.py"],
+)  # fmt: skip
+def test_a_data_file_is_never_excerpted_whatever_its_case_or_a_name_that_is_only_the_extension(
+    root: Path, name: str
+) -> None:
+    (root / name).write_text("retry attempt secret-value\nmore\n")
+    answer = f"The retry attempt is in {name}:1."
+    assert statuses(grade(root, answer, supported={})) == ["valid"]  # the file is real and cited
+    assert og.support_items(root, answer) == ()
+    assert og.excerpt_sources(root, og.extract_citations(answer)[0]) == []
+
+
+def test_a_name_that_only_looks_like_data_is_still_code(root: Path) -> None:
+    (root / "pkg" / "envelope.py").write_text("retry attempt\n")
+    (root / "pkg" / "csv.py").write_text("retry attempt\n")
+    for name in ("pkg/envelope.py", "pkg/csv.py"):
+        assert len(og.support_items(root, f"The retry attempt is in {name}:1.")) == 1
+
+
+def test_a_symlink_to_a_file_already_shown_is_shown_once_and_the_check_is_unchanged(
+    root: Path,
+) -> None:
+    (root / "link").mkdir()
+    (root / "link" / "limiter.py").symlink_to(root / "pkg" / "limiter.py")
+    answer = "The retry attempt is in limiter.py:2."  # alt/limiter.py, pkg/limiter.py, link/...
+    assert statuses(grade(root, answer)) == ["valid"]
+    (item,) = og.support_items(root, answer)
+    assert heads(item.excerpt) == ["== alt/limiter.py ==", "== pkg/limiter.py =="]
+    # With a third real copy the cap of three counts files, not paths.
+    (root / "z").mkdir()
+    (root / "z" / "limiter.py").write_text("retry\nattempt\n")
+    (item,) = og.support_items(root, answer)
+    assert heads(item.excerpt) == [
+        "== alt/limiter.py ==",
+        "== pkg/limiter.py ==",
+        "== z/limiter.py ==",
+    ]

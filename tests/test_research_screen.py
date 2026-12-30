@@ -18,6 +18,7 @@ pytest.importorskip("yaml")
 
 from bench import experiment, modelinfo, preflight, registry, runner, stats  # noqa: E402
 from bench.research import Question, grade, oracles, screen, screen_report  # noqa: E402
+from bench.tuning import clean  # noqa: E402
 from tests.helpers import spec as _spec  # noqa: E402
 from tests.test_research_oracles import build  # noqa: E402
 
@@ -151,6 +152,77 @@ def test_a_rerun_skips_recorded_cells_and_warms_up_a_model_that_still_has_work(
     fake.specs.clear()
     screen.run(1, ["small:1b", "mid:7b"], 1, out, tags=tags)
     assert fake.specs == []  # nothing left: no warm-up either
+
+
+def test_rerun_relists_only_the_named_cells_behind_fresh_warmups(
+    tmp_path: Path, fake: Fake
+) -> None:
+    out, tags = tmp_path / "r.jsonl", tags_file(tmp_path)
+    screen.run(1, ["small:1b"], 1, out, tags=tags)
+    questions = oracles.draw(fake_tree(fake), 1)
+    again = {("small:1b", questions[0].id, 1), ("small:1b", questions[1].id, 1)}
+    assert screen.plan(["small:1b"], questions, 1, 1, out) == []  # default: nothing left
+    todo = [cell for cell, _ in screen.plan(["small:1b"], questions, 1, 1, out, again)]
+    assert [lbl for _, lbl, _ in todo[:2]] == ["warmup-1", "warmup-2"]
+    assert set(todo[2:]) == again and len(todo) == 4
+    fake.specs.clear()
+    screen.run(1, ["small:1b"], 1, out, tags=tags, rerun=again)
+    assert set(cell_list(fake)[2:]) == again
+    assert len(out.read_text().splitlines()) == 37 + 4  # appended: warm-ups and the two cells
+    assert len(screen.recorded(out)) == 37  # still one cell each
+
+
+def test_a_rerun_makes_the_saved_clean_check_stale(tmp_path: Path, fake: Fake) -> None:
+    out, tags = tmp_path / "r.jsonl", tags_file(tmp_path)
+    screen.run(1, ["small:1b"], 1, out, tags=tags)
+    cells = [[*c, r["artifact"]] for c, r in clean._latest_rows(out).items()]
+    flagged = [{"arm": c[0], "label": c[1], "repeat": c[2]} for c in cells[:1]]
+    report = {"sources": [], "trials": len(cells), "cells": cells, "overlaps": flagged}
+    Path(f"{out}.clean.json").write_text(json.dumps(report))
+    again = clean.saved_unclean(out)
+    assert len(again) == 1
+    screen.run(1, ["small:1b"], 1, out, tags=tags, rerun=again)
+    with pytest.raises(clean.CleanCheckError, match="stale"):
+        clean.saved_unclean(out)
+
+
+def test_a_failed_rerun_makes_the_cell_lost_again_so_a_resume_runs_it(
+    tmp_path: Path, fake: Fake
+) -> None:
+    out, tags = tmp_path / "r.jsonl", tags_file(tmp_path)
+    screen.run(1, ["small:1b"], 1, out, tags=tags)
+    questions = oracles.draw(fake_tree(fake), 1)
+    cell = ("small:1b", questions[0].id, 1)
+    error = {"arm": cell[0], "label": cell[1], "repeat": 1, "outcome": "harness_error"}
+    with out.open("a") as handle:  # the rerun of the cell ended in a harness error
+        handle.write(json.dumps(error) + "\n")
+    assert cell not in screen.recorded(out) and len(screen.recorded(out)) == 36
+    fake.specs.clear()
+    screen.run(1, ["small:1b"], 1, out, tags=tags)
+    assert cell_list(fake)[2:] == [cell]  # a plain resume runs just that cell
+
+
+def test_a_flagged_cell_outside_the_plan_is_refused_and_nothing_runs(
+    tmp_path: Path, fake: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, tags = tmp_path / "r.jsonl", tags_file(tmp_path)
+    screen.run(1, ["small:1b"], 1, out, tags=tags)
+    cells = [[*c, r["artifact"]] for c, r in clean._latest_rows(out).items()]
+    flagged = [{"arm": "small:1b", "label": cells[0][1], "repeat": 1}]
+    report = {"sources": [], "trials": len(cells), "cells": cells, "overlaps": flagged}
+    Path(f"{out}.clean.json").write_text(json.dumps(report))
+    fake.specs.clear()
+    with pytest.raises(screen.Refusal, match="does not plan"):
+        screen.run(1, ["mid:7b"], 1, out, tags=tags, rerun=clean.saved_unclean(out))
+    argv = ["run", "--seed", "1", "--models", "mid:7b", "--out", str(out), "--sizes", str(tags)]
+    assert screen.main([*argv, "--rerun-unclean"]) == 2
+    assert "small:1b" in capsys.readouterr().err and fake.specs == []
+
+
+def test_rerun_unclean_without_a_saved_check_is_refused(tmp_path: Path, fake: Fake) -> None:
+    argv = ["run", "--seed", "1", "--models", "small:1b", "--out", str(tmp_path / "r.jsonl")]
+    assert screen.main([*argv, "--rerun-unclean"]) == 2
+    assert fake.specs == []
 
 
 def test_harness_errors_and_lost_artifacts_are_retried_but_model_failures_are_kept(
@@ -971,3 +1043,24 @@ def test_a_registered_holdout_screen_runs(holdouts: Path, fake: Fake, tmp_path: 
         "registered",
         "started",
     ]
+
+
+def test_a_questions_file_is_asked_as_it_is_and_a_changed_one_is_refused(
+    tmp_path: Path, tree: Path, fake: Fake
+) -> None:
+    """A run asks exactly the questions of its file; one the oracles no longer give is refused."""
+    two = oracles.draw(tree, 5)[:2]
+    source = tmp_path / "chosen.json"
+    source.write_text(json.dumps(screen.encode(5, two)))
+    out = tmp_path / "r.jsonl"
+    screen.run(5, ["a"], 1, out, tags=tags_file(tmp_path, {"a": 1}), source=source)
+    assert screen.decode(json.loads(screen.questions_path(out).read_text())) == two
+    assert {c[1] for c in cell_list(fake) if c[2]} == {q.id for q in two}
+    doc = json.loads(source.read_text())
+    doc["questions"][0]["text"] += " Really?"
+    source.write_text(json.dumps(doc))
+    with pytest.raises(screen.Refusal, match="not questions of this fixture"):
+        screen.chosen_questions(tree, source)
+    source.write_text(json.dumps({"seed": 5, "questions": []}))
+    with pytest.raises(screen.Refusal, match="no questions"):
+        screen.chosen_questions(tree, source)

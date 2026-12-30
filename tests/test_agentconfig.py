@@ -110,6 +110,23 @@ def test_write_puts_the_global_config_under_xdg(tmp_path: Path) -> None:
     assert json.loads(target.read_text()) == asm.config
 
 
+def test_write_keeps_permission_rules_in_config_order(tmp_path: Path) -> None:
+    """A deny after an allow survives the write in config order (opencode: last match wins)."""
+    real = json.loads(json.dumps(REAL))
+    bash = {
+        "*": "allow",
+        "*commit*": "deny",
+        "git commit * -- *": "allow",
+        "git *commit* -n*": "deny",
+    }
+    real["agent"]["git"]["permission"] = {"bash": bash}
+    path = tmp_path / "opencode.json"
+    path.write_text(json.dumps(real))
+    target = agentconfig.write(agentconfig.assemble("git", "m", path), tmp_path / "config")
+    written = json.loads(target.read_text())["agent"]["git"]["permission"]["bash"]
+    assert list(written.items()) == list(bash.items())
+
+
 def _real_available() -> bool:
     """True when the real global config, opencode binary, fixture venv and fixture tree exist."""
     return (

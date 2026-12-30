@@ -277,3 +277,42 @@ def test_an_unflagged_trial_is_production_and_says_so(fx: runner.Fixture, tmp_pa
     assert rec["git_primary"] is False
     assert "mode" not in json.loads(rec["final_text"])["agent"]["git"]
     assert not any(d["pointer"] == "/agent/git/mode" for d in rec["deviations"])
+
+
+@needs_catalogue
+@pytest.mark.parametrize(
+    ("models", "flag", "refused"),
+    [
+        ({"git": "other:8b"}, False, True),
+        ({"git": "other:8b"}, True, False),
+        ({"git": "devstral-small-2:24b"}, False, False),
+        ({"coder": "other:8b"}, False, False),
+    ],
+)
+def test_a_git_model_the_fallback_would_ignore_is_refused_before_any_trial(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    models: dict[str, str],
+    flag: bool,
+    refused: bool,
+) -> None:
+    """A model set on the git role of a commit issue runs only with the flag; else nothing runs."""
+    rec = Recorder()
+    monkeypatch.setattr(runner, "run_trial", rec)
+    monkeypatch.setattr(preflight, "wait_clear", lambda *_a, **_k: [])
+    monkeypatch.setattr(trials.registry, "authorize", lambda experiment_id, *_a, **_k: "e-1")
+    manifest = {"tree_hash": "", "fixture_base_commit": ""}
+    arms = {"b": runner.Fixture("b", Path("/nonexistent"), manifest, issue_ids=GIT_IDS)}
+    go = lambda: trials.run_arms(  # noqa: E731
+        arms, 1, tmp_path / "o.jsonl", models=models, experiment="e-1", git_primary=flag
+    )
+    if refused:
+        with pytest.raises(ValueError, match="falls back to the default agent"):
+            go()
+        assert rec.cells == []
+    else:
+        go()
+        assert len(rec.cells) == len(GIT_IDS)
+
+
+GIT_IDS = ("hand-scope-quiet-peer-staged", "mut-helpers-60")  # a commit_scope issue and a coder one

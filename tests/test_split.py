@@ -32,16 +32,28 @@ def _issues(spec: dict[str, tuple[str, str, str]]) -> dict[str, schema.Issue]:
 
 
 def _profiles(tmp_path: Path, tune: list[str], holdout: list[str]) -> Path:
-    """Writes tune, holdout, holdout2, tune2 and dev profile files with given ids to a temp dir."""
+    """Writes each `split.EARLIER` profile file (tune and tune2 with `tune`) to a temp dir."""
     prof = tmp_path / "profiles"
     prof.mkdir()
     for name, ids in (
         ("tune", tune), ("holdout", holdout), ("holdout2", []), ("tune2", tune), ("dev", []),
+        ("upgrade-m1", []), ("upgrade-m4", []),
     ):  # fmt: skip
         (prof / f"{name}.toml").write_text(
             f'description = "x"\nissues = {ids!r}\n'.replace("'", '"')
         )
     return prof
+
+
+def test_an_upgrade_set_issue_is_never_fresh(tmp_path: Path) -> None:
+    """The upgrade service's sets are reused every cycle: a later holdout never takes them."""
+    issues = _issues({"up-scope-a": ("commit_scope", "shared_tree_hazard", ""),
+                      "lit-a-1": ("fix", "logic_bug_caught_by_test", ""),
+                      "new-fix-0": ("fix", "logic_bug_caught_by_test", "")})  # fmt: skip
+    prof = _profiles(tmp_path, [], [])
+    (prof / "upgrade-m1.toml").write_text('description = "x"\nissues = ["lit-a-1"]\n')
+    (prof / "upgrade-m4.toml").write_text('description = "x"\nissues = ["up-scope-a"]\n')
+    assert split.fresh_ids(issues, prof) == {"new-fix-0"}
 
 
 def test_only_fresh_issues_are_held_out_and_older_ones_stay_in_tune3(tmp_path: Path) -> None:

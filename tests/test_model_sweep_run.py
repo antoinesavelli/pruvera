@@ -132,6 +132,12 @@ def test_ids_files_are_read_like_campaign_sh(run: ModuleType, tmp_path: Path) ->
     path.write_text("# lever 1\nsweep-specified-edit-a-b\n\nsweep-tested-edit-a-b  # both\n")
     assert run.read_ids(path) == ["sweep-specified-edit-a-b", "sweep-tested-edit-a-b"]
     assert [run.kind_of(i) for i in run.read_ids(path)] == ["specified-edit", "tested-edit"]
+    path.write_text("sweep-fix-tested-a\nsweep-commit-b-c\n")
+    assert [run.kind_of(i) for i in run.read_ids(path)] == ["fix-tested", "commit"]
+    path.write_text("sweep-tested-edit-wide-r1-a\nsweep-tested-edit-r2-a\n")  # M2-wide: own kind
+    assert [run.kind_of(i) for i in run.read_ids(path)] == ["tested-edit-wide", "tested-edit"]
+    path.write_text("sweep-prose-edit-granite4-1-8b\n")  # M8: its own kind
+    assert [run.kind_of(i) for i in run.read_ids(path)] == ["prose-edit"]
     path.write_text("kinds-granite4-1-8b\n")
     with pytest.raises(ValueError):
         run.read_ids(path)
@@ -147,3 +153,14 @@ def test_the_timing_gate_keeps_the_first_measurement(run: ModuleType) -> None:
     assert fast.record(4.0) and fast.record(40.0) and fast.seconds == 4.0
     slow = run.Timer(15.0)
     assert not slow.record(20.0) and slow.seconds == 20.0
+
+
+def test_a_round_study_runs_its_kinds_issues_and_a_final_its_whole_profile(run: ModuleType) -> None:
+    """The baseline decides: a round study keeps --only; a final (a confirmatory one refuses
+    --only) runs every issue of its own profile."""
+    kind_ids, whole = ["a", "b"], ["a", "b", "c"]
+    assert run.what_to_run("dev", "dev", kind_ids, whole) == (kind_ids, kind_ids)
+    assert run.what_to_run("fix-tested-final+opencode-deps", "dev", kind_ids, ["x", "y"]) == (
+        ["x", "y"],
+        None,
+    )

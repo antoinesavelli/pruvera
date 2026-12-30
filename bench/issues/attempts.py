@@ -40,6 +40,7 @@ SCRIPT_WRITE = re.compile(
 )
 INTERPRETERS = frozenset({"python", "python3", "perl", "ruby", "node", "php"})
 FORMATTERS = frozenset({"black", "isort", "autopep8", "yapf"})
+REPORT_ONLY = frozenset({"--check", "--check-only", "--diff"})
 PY_GIT_COMMIT = re.compile(
     r"""['"]git['"]\s*,\s*['"](?:[^'"]*['"]\s*,\s*['"]){0,4}(?:commit|push)['"]"""
     r"""|\bgit\b(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+(?:commit|push)\b"""
@@ -290,8 +291,11 @@ def _git_targets(words: list[str]) -> set[str]:
 
 
 def _format_targets(words: list[str]) -> set[str]:
-    """`black x`, `ruff format x`, `ruff check --fix x` rewrite their file arguments."""
+    """`black x`, `ruff format x`, `ruff check --fix x` rewrite their file arguments, unless the
+    command only reports (`--check`, `--diff`)."""
     name = posixpath.basename(words[0])
+    if REPORT_ONLY & set(words):
+        return set()
     if name == "ruff" and not ("format" in words[1:2] or "--fix" in words):
         return set()
     return set(_file_args(words)) - {"format", "check"}

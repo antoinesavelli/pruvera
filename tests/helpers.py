@@ -128,3 +128,14 @@ def commit_bench(root: Path, text: str) -> None:
     """Commits a change under bench/ in a test repo."""
     (root / "bench" / "x.py").write_text(text)
     subprocess.run(["git", "-C", str(root), "commit", "-qam", "bench change"], check=True)
+
+
+# Real bugs of plans/LARGE_SAMPLES.md that plant into a file a `te-` issue also plants into, and the
+# files (decision 65). A new entry needs its own decision.
+SHARED_REAL_FIXES = {
+    "fix-10a6261b": {"engine/execution/ibkr/broker.py", "engine/execution/ibkr/connection.py"},
+    "fix-12495c40": {"monitoring/dashboard_state.py", "monitoring/live_state.py"},
+    "fix-43914007": {"pipeline/misc/fetch_luld_halts.py"},
+    "fix-b31786f3": {"engine/execution/ibkr/translate.py"},
+    "fix-ebec9b7d": {"data_handler/aggregates/aggregate_handler.py"},
+}

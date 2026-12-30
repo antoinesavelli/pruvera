@@ -1,0 +1,8 @@
+id = "pilot-large-lookup-2"
+question = "Pilot of the large-samples harness, lookups: does it work end to end, and how long does a run take?"
+kind = "exploratory"
+baseline = "clean"
+candidate = "clean+research-ported-prompt"
+safety_counts = "landed"
+repeats = 3
+decision_rule = "The same as pilot-large-lookup, abandoned before a trial: a lookup spec names no model, the run command does. A pilot of the harness of plans/LARGE_SAMPLES.md on spent cases, as that plan asks: does a study freeze, run, score and report end to end, and how long does a run take? No verdict, no routing change, and no case of the new sets. Exploratory: no holdout issue, no holdout look."

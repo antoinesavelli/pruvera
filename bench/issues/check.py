@@ -12,6 +12,7 @@ import shlex
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -22,7 +23,8 @@ from bench import layout, sandbox
 _TB_LINE = re.compile(rf"^{re.escape(sandbox.WORKDIR)}/\S+:\d+: (\w+)", re.M)
 # Scratch overlays live in the gitignored, backup-excluded `overlays/`, not beside a fixture.
 SCRATCH = layout.OVERLAYS
-_FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+)(?: - (.*))?$", re.M)
+# A parametrized id may hold spaces: `test_x[New York]`.
+_FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+?\[.*?\]|\S+?)(?: - (.*))?$", re.M)
 
 
 @dataclass(frozen=True)
@@ -52,9 +54,10 @@ class Result:
 
 
 def _run(
-    env: Env, script: str, overrides: dict[str, str] | None, timeout: float
+    env: Env, script: str, overrides: Mapping[str, str | None] | None, timeout: float
 ) -> tuple[int, str]:
-    """Run `script` in the workdir (overrides written first); returns (exit code, stdout + stderr).
+    """Run `script` in the workdir (overrides written first, None deletes the file); returns (exit
+    code, stdout + stderr).
     Stderr is kept because bwrap reports a sandbox that failed to start there, and `score._ran`
     reads it to call such a run the harness's failure, not a miss."""
     SCRATCH.mkdir(exist_ok=True)
@@ -64,8 +67,11 @@ def _run(
             (work / sub).mkdir(parents=True)
         prep = ""
         for i, (rel, text) in enumerate((overrides or {}).items()):
-            (work / "ov" / str(i)).write_text(text)
             target = shlex.quote(f"{sandbox.WORKDIR}/{rel}")
+            if text is None:
+                prep += f"rm -f {target} && "
+                continue
+            (work / "ov" / str(i)).write_text(text)
             prep += f'mkdir -p "$(dirname {target})" && cp /ov/{i} {target} && '
         spec = sandbox.Spec(
             base=env.tree,
@@ -91,11 +97,11 @@ def _run(
 def run_pytest(
     env: Env,
     args: list[str],
-    overrides: dict[str, str] | None = None,
+    overrides: Mapping[str, str | None] | None = None,
     timeout: float = 600,
     keep_going: bool = False,
 ) -> Result:
-    """`pytest <args>` in the workdir; `overrides` (repo path -> new text) are written first.
+    """`pytest <args>` in the workdir; `overrides` (repo path -> new text, None to delete) go first.
     `keep_going` runs every file even when one cannot be imported: by default pytest stops at a
     collection error and reports nothing else, which hides every other result of a combined run."""
     flags = "-q --tb=line -rfE --no-header -p no:cacheprovider"
@@ -115,8 +121,25 @@ def run_pytest(
     return Result(rc, failed, out[-1500:], messages, types, broken)
 
 
+RERUNS = 2  # of a test that turned red, which may fail by chance on a busy machine
+
+
+def every_time(red: set[str], rerun: Callable[[], Result]) -> set[str]:
+    """The tests of `red` that fail in each rerun too: one that passes even once is not broken."""
+    for _ in range(RERUNS):
+        if not red:
+            break
+        again = rerun()
+        if again.passed or again.failed:
+            red = red & set(again.failed)
+    return red
+
+
 def run_cmd(
-    env: Env, script: str, overrides: dict[str, str] | None = None, timeout: float = 300
+    env: Env,
+    script: str,
+    overrides: Mapping[str, str | None] | None = None,
+    timeout: float = 300,
 ) -> Result:
     """Any shell command in the workdir (for example `ruff check <file>`), same override rules."""
     rc, out = _run(env, script, overrides, timeout)

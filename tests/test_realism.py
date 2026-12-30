@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from bench import compare, layout, preflight, realism, reference, runner, sandbox, stats
+from bench.fixture import export
 from bench.transcript import Transcript, sanitize_transcript
 from tests.helpers import git, needs_fixture_files
 from tests.helpers import needs_bwrap as needs_bwrap_marker
@@ -132,6 +133,25 @@ def test_reference_runner_uses_a_disposable_copy_and_records_the_same_shape(tmp_
     assert (adir / "diff.patch").read_text() == ""
     assert (source / "pkg" / "m.py").read_text() == "X = 1\n", "the source tree must stay untouched"
     assert not any((tmp_path / "trials").iterdir()), "the disposable copy must be deleted"
+
+
+@needs_bwrap
+def test_the_reference_copy_swaps_the_guard_script_as_a_build_does(tmp_path: Path) -> None:
+    """The guard script starts a nested bwrap the sandbox forbids: the copy gets a pass-through."""
+    source = _git_source(tmp_path)
+    config = '{\n  "shell": "/x/.opencode-config/shell/bash"\n}\n'
+    (source / "opencode.json").write_text(config)
+    (source / export.GUARD_SCRIPT).parent.mkdir(parents=True)
+    (source / export.GUARD_SCRIPT).write_text("guard\n")
+    git(source, "add", "-A")
+    git(source, "commit", "-qm", "guard")
+    tree = reference.prepare(source, "HEAD", tmp_path / "ref")
+    assert (tree / export.GUARD_SCRIPT).read_bytes() == export.PASS_THROUGH
+    assert (tree / "opencode.json").read_text() == config
+    spec = runner.TrialSpec(agent="a", model="m", prompt="p", net="none")
+    rec = _reference(tmp_path, tree, f"echo '{EVENT}'", spec)
+    assert rec["outcome"] == "completed" and rec["shell_guard"] is False
+    assert export.shell_guard(source), "the source is untouched"
 
 
 @needs_bwrap

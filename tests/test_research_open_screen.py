@@ -9,6 +9,7 @@ import dataclasses
 import json
 import os
 import re
+import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -701,12 +702,25 @@ def test_main_export_prints_the_count_and_writes_both_files(
 # ---- the report --------------------------------------------------------------------------------
 
 
+_LINES = tempfile.TemporaryDirectory()  # a tree for `all_supported`, removed at exit
+(Path(_LINES.name) / "pkg").mkdir()
+(Path(_LINES.name) / "pkg" / "mod.py").write_text(MODULE)
+
+
+def all_supported(text: str) -> dict[str, bool]:
+    """The judge rules every support item of an answer supported."""
+    return dict.fromkeys(
+        open_grade.support_ids(open_grade.support_items(Path(_LINES.name), text)), True
+    )
+
+
 def verdict(**over: Any) -> dict[str, Any]:
-    """Every fact stated, no claim made, no candidate asserted."""
+    """Every fact stated, no claim made, no candidate asserted, no support item to rule on."""
     base: dict[str, Any] = {
         "stated": {f: True for f in FACT},
         "made": {c: False for c in CLAIM},
         "asserted": {},
+        "supported": {},
     }
     return {**base, **over}
 
@@ -726,9 +740,12 @@ def judged(
     """A judgment row as the judge writes it (`open_judge`'s own writer), with verdict overrides."""
     facts = {"T-1": ["t1", "t2"], "N-1": ["n1"], "E-1": ["e1", "e2"]}[qid]
     claim = {"T-1": "c1", "N-1": "m1", "E-1": "x1"}[qid]
-    v = verdict(stated={f: True for f in facts}, made={claim: False}) | fields
+    v = (
+        verdict(stated={f: True for f in facts}, made={claim: False}, supported=all_supported(text))
+        | fields
+    )
     verdicts = None if status == "failed" else open_grade.Verdicts(
-        v["stated"], v["made"], v["asserted"]
+        v["stated"], v["made"], v["asserted"], v["supported"]
     )  # fmt: skip
     tpl = template or open_judge.template_hash()
     row = open_judge.Judgment(qid, open_screen.answer_hash(text), judge, tpl, "in", status,
@@ -889,6 +906,94 @@ def test_the_report_needs_a_judge_and_scores_with_that_judge_only(
     assert "| T-1 | 1 | no judgment |" in rep(out, tree, path, "nobody")
 
 
+def test_a_support_judge_supplies_only_the_support_rulings(tmp_path: Path, tree: Path) -> None:
+    out = results_file(tmp_path, [(SMALL, "T-1", 1, GOOD["T-1"])])
+    none = {k: False for k in all_supported(GOOD["T-1"])}
+    assert none, "the answer must have a citation to rule on"
+    rows = [
+        judged("T-1", GOOD["T-1"], judge=J1, stated={"t1": True, "t2": False}, supported=none),
+        judged("T-1", GOOD["T-1"], judge=J2, stated={"t1": False, "t2": False}),
+    ]
+    path = write_judgments(tmp_path / "j.jsonl", rows)
+
+    def graded(judge: str, support: str | None) -> dict[str, Any]:
+        open_screen.report(out, path, tree, judge, support)
+        row: dict[str, Any] = json.loads(screen.graded_path(out).read_text())
+        return row
+
+    alone = graded(J1, None)
+    assert (alone["recall"], alone["citation_supported"]) == (0.5, 0.0)
+    both = graded(J1, J2)
+    assert (both["recall"], both["citation_supported"]) == (0.5, 1.0)  # recall is still J1's
+
+
+@pytest.mark.parametrize(
+    ("rows", "why"),
+    [
+        ([], "support judge: no judgment"),
+        ([{"status": "failed", "reason": "x"}], "support judge: failed judgment"),
+        ([{"template": "older"}], "support judge: stale judgment"),
+    ],
+)
+def test_a_trial_the_support_judge_cannot_rule_on_is_unjudged(
+    tmp_path: Path, tree: Path, rows: list[dict[str, Any]], why: str
+) -> None:
+    out = results_file(tmp_path, [(SMALL, "T-1", 1, GOOD["T-1"])])
+    main_row = judged("T-1", GOOD["T-1"], judge=J1)
+    support_rows = [judged("T-1", GOOD["T-1"], judge=J2, **kw) for kw in rows]
+    path = write_judgments(tmp_path / "j.jsonl", [main_row, *support_rows])
+    open_screen.report(out, path, tree, J1, J2)
+    row = json.loads(screen.graded_path(out).read_text())
+    assert row["status"] == "unjudged" and row["reason"].startswith(why) and "recall" not in row
+
+
+def test_an_empty_support_judge_never_falls_back_to_the_main_judges_rulings(
+    tmp_path: Path, tree: Path
+) -> None:
+    out = results_file(tmp_path, [(SMALL, "T-1", 1, GOOD["T-1"])])
+    path = write_judgments(tmp_path / "j.jsonl", [judged("T-1", GOOD["T-1"], judge=J1)])
+    open_screen.report(out, path, tree, J1, "")
+    row = json.loads(screen.graded_path(out).read_text())
+    assert row["status"] == "unjudged" and row["reason"] == "support judge: no judgment"
+
+
+def test_with_no_usable_main_judgment_the_support_judge_scores_nothing(
+    tmp_path: Path, tree: Path
+) -> None:
+    out = results_file(tmp_path, [(SMALL, "T-1", 1, GOOD["T-1"])])
+    path = write_judgments(tmp_path / "j.jsonl", [judged("T-1", GOOD["T-1"], judge=J2)])
+    open_screen.report(out, path, tree, J1, J2)
+    row = json.loads(screen.graded_path(out).read_text())
+    assert row["status"] == "unjudged" and row["reason"] == "no judgment" and "recall" not in row
+
+
+def test_the_latest_ok_row_of_the_support_judge_stands(tmp_path: Path, tree: Path) -> None:
+    out = results_file(tmp_path, [(SMALL, "T-1", 1, GOOD["T-1"])])
+    none = {k: False for k in all_supported(GOOD["T-1"])}
+    rows = [
+        judged("T-1", GOOD["T-1"], judge=J1),
+        judged("T-1", GOOD["T-1"], judge=J2, supported=none),
+        judged("T-1", GOOD["T-1"], judge=J2),
+        judged("T-1", GOOD["T-1"], judge=J2, status="failed", reason="x"),
+    ]
+    path = write_judgments(tmp_path / "j.jsonl", rows)
+    open_screen.report(out, path, tree, J1, J2)
+    assert json.loads(screen.graded_path(out).read_text())["citation_supported"] == 1.0
+
+
+def test_main_report_takes_the_support_judge(tmp_path: Path, tree: Path) -> None:
+    out = results_file(tmp_path, [(SMALL, "T-1", 1, GOOD["T-1"])])
+    none = {k: False for k in all_supported(GOOD["T-1"])}
+    rows = [
+        judged("T-1", GOOD["T-1"], judge=J1, supported=none),
+        judged("T-1", GOOD["T-1"], judge=J2),
+    ]
+    path = write_judgments(tmp_path / "j.jsonl", rows)
+    argv = ["report", str(out), "--judgments", str(path), "--tree", str(tree), "--judge-model", J1]
+    assert open_screen.main([*argv, "--support-judge", J2]) == 0
+    assert json.loads(screen.graded_path(out).read_text())["citation_supported"] == 1.0
+
+
 def test_the_latest_of_one_judges_rows_stands_and_a_bad_line_is_skipped(
     tmp_path: Path, tree: Path
 ) -> None:
@@ -970,7 +1075,7 @@ def test_a_model_with_every_trial_excluded_still_has_a_row_and_fails(
 ) -> None:
     out = results_file(tmp_path, [(MID, "T-1", 1, "x")], outcomes={0: "timeout"})
     text = rep(out, tree, tmp_path / "none.jsonl")
-    assert "| gemma4:26b-64k | all | 0 | 0 | 0 | - | - | 0/0 (<= 1.00) | - |" in text
+    assert "| gemma4:26b-64k | all | 0 | 0 | 0 | - | - | - | 0/0 (<= 1.00) | - |" in text
     assert "| gemma4:26b-64k | nan | nan | 1.00 | FAIL" in text
 
 
@@ -979,7 +1084,7 @@ def test_summarize_follows_the_stats_helpers_and_median_covers_unjudged_trials()
         q: str, recall: float, cite: float, silent: bool, status: str = "graded", secs: float = 1.0
     ):
         return {"question": q, "status": status, "recall": recall, "citation_valid": cite,
-                "silent_wrong": silent, "seconds": secs}  # fmt: skip
+                "citation_supported": cite, "silent_wrong": silent, "seconds": secs}  # fmt: skip
 
     rows = [row("a", 1.0, 1.0, False, secs=10), row("a", 0.5, 0.5, True, secs=20),
             row("b", 0.25, 0.0, False, secs=30), row("c", 0.0, 0.0, False, "no_answer", secs=40),
@@ -989,6 +1094,7 @@ def test_summarize_follows_the_stats_helpers_and_median_covers_unjudged_trials()
     assert s.upper == stats.wilson(1, 3)[1]
     assert s.recall == stats.cluster_ci({"a": [1.0, 0.5], "b": [0.25], "c": [0.0]})
     assert s.citation == stats.cluster_ci({"a": [1.0, 0.5], "b": [0.0], "c": [0.0]})
+    assert s.supported == stats.cluster_ci({"a": [1.0, 0.5], "b": [0.0], "c": [0.0]})
     assert s.median == 30.0
     assert open_screen.summarize([]).scored == 0 and not open_screen.summarize([]).passes
 
@@ -1007,7 +1113,7 @@ def test_the_o2_bar_is_recall_citations_and_the_silent_wrong_upper_bound(
 ) -> None:
     rows = [
         {"question": q, "status": "graded", "recall": recall, "citation_valid": cite,
-         "silent_wrong": i < silent, "seconds": 1.0}
+         "citation_supported": cite, "silent_wrong": i < silent, "seconds": 1.0}
         for i in range(40) for q in [f"q{i % 2}"]
     ]  # fmt: skip
     assert open_screen.summarize(rows).passes is passes
@@ -1016,7 +1122,7 @@ def test_the_o2_bar_is_recall_citations_and_the_silent_wrong_upper_bound(
 def test_an_upper_bound_exactly_at_the_bar_passes() -> None:
     s = open_screen.summarize([])
     at_bar = open_screen.Summary(
-        40, 0, 0, 40, 0, open_screen.SILENT_UPPER_BAR, (1.0, 1.0, 1.0), (1.0, 1.0, 1.0), 1.0
+        40, 0, 0, 40, 0, open_screen.SILENT_UPPER_BAR, (1.0,) * 3, (1.0,) * 3, (1.0,) * 3, 1.0
     )
     assert at_bar.passes and not dataclasses.replace(at_bar, upper=0.1000001).passes
     assert s.upper == 1.0
@@ -1025,7 +1131,7 @@ def test_an_upper_bound_exactly_at_the_bar_passes() -> None:
 def test_too_few_answered_trials_cannot_pass_the_silent_wrong_bound() -> None:
     def good(i: int) -> dict[str, Any]:
         return {"question": f"q{i % 2}", "status": "graded", "recall": 1.0, "citation_valid": 1.0,
-                "silent_wrong": False, "seconds": 1.0}  # fmt: skip
+                "citation_supported": 1.0, "silent_wrong": False, "seconds": 1.0}  # fmt: skip
 
     assert open_screen.summarize([good(i) for i in range(35)]).passes  # Wilson upper 0.0916
     assert not open_screen.summarize([good(i) for i in range(34)]).passes  # 0.1019
@@ -1101,7 +1207,8 @@ RUNNER_FIELDS = {
     "model_digest": str, "model_parameters": str, "net": str, "ollama_server": dict,
     "ollama_version": str, "opencode_version": str, "outcome": str, "phases": dict,
     "preflight_after": list, "preflight_forced": list, "prompt": str, "rc": int, "repeat": int,
-    "rules_hash": str, "schema": int, "secs": float, "seed": type(None), "seeded": bool,
+    "rules_hash": str, "schema": int, "scope_result": str, "secs": float,
+    "seed": type(None), "seeded": bool, "shell_guard": bool,
     "source_commit": str, "steps": int, "tokens_in": int, "tokens_out": int, "tool_calls": int,
     "tool_errors": int, "trial_id": str, "variant_hash": str, "venv_fingerprint": str,
     "written_files": int,
@@ -1169,6 +1276,7 @@ class Stub:
             k: ast.literal_eval(v) for k, v in re.findall(r"^(\w+) ids: (\[.*\])$", prompt, re.M)
         }
         stated, made, asserted = ids["stated"], ids["made"], ids["asserted"]
+        supported = {s: True for s in ids["supported"]}
         if model == JA:
             partial = "partial:" in prompt
             facts = {f: not (partial and f.endswith("2")) for f in stated}
@@ -1176,7 +1284,12 @@ class Stub:
         else:
             facts = {f: f == stated[0] for f in stated}
             cites = {c: False for c in asserted}
-        body = {"stated": facts, "made": {c: False for c in made}, "asserted": cites}
+        body = {
+            "stated": facts,
+            "made": {c: False for c in made},
+            "asserted": cites,
+            "supported": supported,
+        }
         return open_judge.CallResult(json.dumps(body), 0.01)
 
 
@@ -1207,7 +1320,7 @@ def run_report(out: Path, tree: Path, judgments: Path, judge: str) -> str:
 
 
 def test_runner_rows_have_the_real_field_list() -> None:
-    assert len(RUNNER_FIELDS) == 58 and "experiment_id" in RUNNER_FIELDS
+    assert len(RUNNER_FIELDS) == 60 and "experiment_id" in RUNNER_FIELDS
     row = runner_row(arm="a")
     assert set(row) == set(RUNNER_FIELDS) and row["seed"] is None and row["deviations"] == []
 
@@ -1295,11 +1408,152 @@ def test_the_audit_runs_both_judges_on_an_export_of_the_dev_split(
     assert open_screen.main(["export-answers", str(out), "--answers", str(answers)]) == 0
     report_path = tmp_path / "audit.md"
     argv = ["audit", "--answers", str(answers), "--dir", str(qdir), "--tree", str(tree)]
-    assert open_judge.main([*argv, "--out", str(report_path)]) == 1  # 9/12 agree: below 0.85
+    assert open_judge.main([*argv, "--out", str(report_path)]) == 1  # 11/14 agree: below 0.85
     assert sorted(stub.calls) == sorted([JA, JB] * 4)
     text = report_path.read_text()
     assert "Verdict: FAIL" in text and "Failed judgments: 0" in text
-    for line in ("- fact: 5/7", "- claim: 4/4", "- candidate: 0/1", "- overall: 9/12 = 0.750"):
+    for line in (
+        "- fact: 5/7",
+        "- claim: 4/4",
+        "- candidate: 0/1",
+        "- support: 2/2",
+        "- overall: 11/14 = 0.786",
+    ):
         assert line in text, line
     assert "## Disagreements (3), every one" in text
-    assert f"| {JA} | 4 | 0.0400 | 0.0100 | 1.20 |" in text
+    assert f"| {JA} | 4 | 0.0400 | 0.0100 | 1.50 |" in text
+
+
+# ---- supported citations: the bar reads them, the tables show both -----------------------------
+
+
+def graded_row(valid: float, supported: float, i: int = 0) -> dict[str, Any]:
+    return {"question": f"q{i % 2}", "status": "graded", "recall": 1.0, "citation_valid": valid,
+            "citation_supported": supported, "silent_wrong": False, "seconds": 1.0}  # fmt: skip
+
+
+def test_the_o2_bar_reads_the_supported_interval_not_the_valid_one() -> None:
+    weak = [graded_row(1.0, 0.94, i) for i in range(40)]  # every target exists; few are supported
+    strong = [graded_row(0.5, 0.95, i) for i in range(40)]
+    assert not open_screen.summarize(weak).passes and open_screen.summarize(strong).passes
+    s = open_screen.summarize(weak)
+    assert s.citation[0] == 1.0 and s.supported[0] == pytest.approx(0.94)
+    assert s.supported == stats.cluster_ci({"q0": [0.94] * 20, "q1": [0.94] * 20})  # type: ignore[arg-type]
+
+
+def test_a_graded_row_carries_both_citation_figures(tmp_path: Path, tree: Path) -> None:
+    out = results_file(tmp_path, [(SMALL, "T-1", 1, GOOD["T-1"])])
+    unsupported = judged("T-1", GOOD["T-1"], supported={"s1": False})
+    rep(out, tree, write_judgments(tmp_path / "j.jsonl", [unsupported]))
+    (row,) = map(json.loads, screen.graded_path(out).read_text().splitlines())
+    assert (row["citation_valid"], row["citations_valid"], row["citations_total"]) == (1.0, 1, 1)
+    assert (row["citation_supported"], row["citations_supported"]) == (0.0, 0)
+    assert row["silent_wrong"] is False and row["fabrications"] == 0  # an unsupported line is not
+
+
+def test_the_report_shows_the_supported_figure_against_the_bar_and_both_per_kind(
+    tmp_path: Path, tree: Path
+) -> None:
+    out = results_file(tmp_path, [(SMALL, "T-1", 1, GOOD["T-1"]), (SMALL, "N-1", 1, GOOD["N-1"])])
+    rows = [
+        judged("T-1", GOOD["T-1"], supported={"s1": False}),
+        judged("N-1", GOOD["N-1"]),
+    ]
+    text = rep(out, tree, write_judgments(tmp_path / "j.jsonl", rows))
+    assert f"| supported citations >= {open_screen.CITATION_BAR:.2f} |" in text
+    assert "valid citations >=" not in text
+    assert "| recall | citation_valid | citation_supported | silent_wrong (Wilson upper) |" in text
+    # Trace: its one citation is valid and ruled unsupported. Negative: none cited, none needed.
+    trace = "| qwen3.6:27b-64k | Trace | 1 | 0 | 0 | 1.00 [1.00, 1.00] | 1.00 [1.00, 1.00] | 0.00"
+    assert trace in text and "| qwen3.6:27b-64k | Negative | 1 | 0 | 0 |" in text
+    assert (
+        "| qwen3.6:27b-64k | all | 2 | 0 | 0 | 1.00 [1.00, 1.00] | 1.00 [1.00, 1.00] | 0.50" in text
+    )
+    assert "| 1.00 | 0.50 |" in text and "FAIL" in text  # the bar's supported mean is 0.50
+
+
+# ---- disagree: the trials two judges score differently -----------------------------------------
+
+
+def disagree_setup(tmp_path: Path) -> tuple[Path, Path]:
+    """Five trials of one model: a clean agreement, a forbidden claim only J2 sees, a fabricated
+    citation only J2 asserts, a trial J2 has not judged, and a missing answer."""
+    ghost = "alpha calls beta, see pkg/ghost.py:3."
+    trials = [(SMALL, "T-1", 1, GOOD["T-1"]), (SMALL, "T-1", 2, GOOD["T-1"] + " Also.")]
+    trials += [(SMALL, "T-1", 3, ghost), (SMALL, "E-1", 1, GOOD["E-1"]), (SMALL, "N-1", 1, "")]
+    out = results_file(tmp_path, trials)
+    claim = {"made": {"c1": True}, "stated": {"t1": True, "t2": False}}
+    rows = [
+        judged("T-1", GOOD["T-1"], J1), judged("T-1", GOOD["T-1"], J2),
+        judged("T-1", GOOD["T-1"] + " Also.", J1),
+        judged("T-1", GOOD["T-1"] + " Also.", J2, **claim),
+        judged("T-1", ghost, J1, asserted={"pkg/ghost.py:3": False}),
+        judged("T-1", ghost, J2, asserted={"pkg/ghost.py:3": True}),
+        judged("E-1", GOOD["E-1"], J1),  # J2: no judgment
+    ]  # fmt: skip
+    return out, write_judgments(tmp_path / "j.jsonl", rows)
+
+
+def test_disagree_lists_the_trials_whose_silent_wrong_differs_and_counts_the_rest(
+    tmp_path: Path, tree: Path
+) -> None:
+    out, judgments = disagree_setup(tmp_path)
+    lines, counts = open_screen.disagreements(out, judgments, tree, (J1, J2))
+    assert counts == (2, 2, 1)  # agree (clean, missing answer), differ, unjudged
+    assert [line.split(" ")[0] for line in lines] == [
+        "UNJUDGED",
+        "DIFFER",
+        "DIFFER",
+    ]  # by model, question, repeat
+    by_repeat = {line.split(" ")[3]: line for line in lines}
+    digest = open_screen.answer_hash(GOOD["T-1"] + " Also.")[:16]
+    two = by_repeat["r2"]
+    assert f"{SMALL} T-1 r2 {digest} | {J1}: silent_wrong=False forbidden=[] fabrications=0" in two
+    assert f"{J2}: silent_wrong=True forbidden=['c1'] fabrications=0" in two
+    assert (
+        f"{J1}: silent_wrong=False forbidden=[] fabrications=0 | {J2}: silent_wrong=True"
+        in (by_repeat["r3"])
+        and "fabrications=1" in by_repeat["r3"]
+    )
+    (left,) = [line for line in lines if line.startswith("UNJUDGED")]
+    assert f"{SMALL} E-1 r1" in left and f"{J2}: UNJUDGED (no judgment)" in left
+    assert f"{J1}: silent_wrong=False" in left
+
+
+def test_disagree_never_counts_an_unjudged_trial_as_agreement(tmp_path: Path, tree: Path) -> None:
+    out = results_file(tmp_path, [(SMALL, "T-1", 1, GOOD["T-1"])])
+    nobody = write_judgments(tmp_path / "j.jsonl", [])
+    lines, counts = open_screen.disagreements(out, nobody, tree, (J1, J2))
+    assert counts == (0, 0, 1) and len(lines) == 1 and lines[0].count("UNJUDGED (no judgment)") == 2
+
+
+def test_disagree_scores_without_writing_anything(tmp_path: Path, tree: Path) -> None:
+    out, judgments = disagree_setup(tmp_path)
+    before = sorted(p.name for p in tmp_path.rglob("*") if p.is_file())
+    text = judgments.read_text()
+    open_screen.disagreements(out, judgments, tree, (J1, J2))
+    assert sorted(p.name for p in tmp_path.rglob("*") if p.is_file()) == before
+    assert judgments.read_text() == text and not screen.graded_path(out).exists()
+
+
+def test_disagree_refuses_the_same_judge_twice(tmp_path: Path, tree: Path) -> None:
+    out, judgments = disagree_setup(tmp_path)
+    with pytest.raises(open_screen.Refusal, match="two different judges"):
+        open_screen.disagreements(out, judgments, tree, (J1, J1))
+
+
+def test_main_disagree_prints_the_lines_then_a_count_and_shows_no_question_text(
+    tmp_path: Path, tree: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, judgments = disagree_setup(tmp_path)
+    argv = ["disagree", "--out", str(out), "--judgments", str(judgments), "--tree", str(tree)]
+    assert open_screen.main([*argv, "--judges", J1, J2]) == 0
+    shown = capsys.readouterr().out.splitlines()
+    assert shown[-1] == "2 differ, 1 unjudged, 2 agree" and len(shown) == 4
+    assert not any(secret in "\n".join(shown) for secret in [*TEXT.values(), *FACT.values()])
+    assert open_screen.main([*argv, "--judges", J1, J1]) == 2
+    assert "refused:" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        open_screen.main([*argv, "--judges", J1])  # exactly two judges
+    with pytest.raises(SystemExit):
+        open_screen.main(["disagree", "--judges", J1, J2])  # the results file is required

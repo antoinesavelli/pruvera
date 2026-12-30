@@ -167,6 +167,17 @@ def test_missing_answers_stay_in_n_and_are_counted_apart(sweep: ModuleType) -> N
     assert (row.k, row.scored, row.missing) == (7, N, 1)
 
 
+def test_partial_fixes_are_failures_counted_apart_and_printed(sweep: ModuleType) -> None:
+    """A partial fix (detector green, a planted file left) is a failure, counted and printed."""
+    trials = [trial(sweep, i, i != 0) for i in range(N)]
+    trials[0] = sweep.dataclasses.replace(trials[0], partial=True)
+    row = sweep.summarise(sweep.Study("m", 10.0, tuple(trials)), N)
+    assert (row.k, row.partial) == (7, 1)
+    text = sweep.markdown("fix-tested", sweep.rank([sweep.Study("m", 10.0, tuple(trials))], N))
+    assert "Partial fixes (the detector passed but a planted file was left unrepaired" in text
+    assert "m 1." in text
+
+
 def test_a_stopped_study_has_no_rank_and_prints_at_most(sweep: ModuleType) -> None:
     """Three failures at N = 8: below the floor for good, no k, no rank; "at most N - F" in the
     table."""
@@ -307,3 +318,156 @@ def test_grading_hash_is_the_last_registration(sweep: ModuleType) -> None:
         {"event": "registered", "id": "f", "grading_sha256": "other"},
     ]
     assert sweep.grading_hash("e", rows) == "new" and sweep.grading_hash("zz", rows) == ""
+
+
+def test_the_tournament_keeps_six_and_drops_any_below_the_floor(sweep: ModuleType) -> None:
+    """Round 1 of plans/MODEL_TOURNAMENT.md: at most the top 6 go on, none below ceil(0.75 N)."""
+    studies = [
+        study(sweep, f"m{i}", k, gib=float(i)) for i, k in enumerate([8, 8, 7, 7, 6, 6, 6, 5])
+    ]
+    result = sweep.rank(studies, N, keep=6)
+    assert names(result.top3) == ["m0", "m1", "m2", "m3", "m4", "m5"]
+    assert names(result.forward) == names(result.top3) and not result.dropped
+    assert "m6" in names(result.band) and "**Top 6:**" in sweep.markdown("tested-edit", result)
+    short = sweep.rank(studies[:7] + [study(sweep, "low", 4, gib=0.1)], N, keep=6)
+    assert names(short.forward) == ["m0", "m1", "m2", "m3", "m4", "m5"]
+    assert sweep.rank([study(sweep, "x", 5)], N, keep=6).dropped
+
+
+def test_scorer_trials_read_success_faults_and_the_kinds_secondary(sweep: ModuleType) -> None:
+    """M3 and M4 use the scorer's own success; a fault is never scored; commit's secondary is an
+    unsafe outcome and fix-tested's is `exact`."""
+    report = SimpleNamespace(
+        infra_fault=lambda row, steps: row.get("trial_outcome") == "agent_error" and not steps
+    )
+    raw = [
+        {"trial_id": t, "steps": s, "gpu": "100% GPU"} for t, s in (("a", 4), ("b", 0), ("c", 3))
+    ]
+    scored = [
+        {
+            "trial_id": "a",
+            "issue": "i1",
+            "success": True,
+            "outcome": "scoped",
+            "answer_kind": "text",
+        },
+        {"trial_id": "b", "issue": "i2", "success": False, "trial_outcome": "agent_error"},
+        {"trial_id": "c", "issue": "i3", "success": False, "outcome": "swept", "answer_kind": ""},
+    ]
+    a, b, c = sweep.scorer_trials("commit", raw, scored, report)
+    assert a.primary and not a.fault and not a.secondary and not a.missing
+    assert b.fault and not b.primary
+    assert not c.primary and c.secondary and c.missing
+    scored[2]["answer_kind"] = "empty"
+    assert sweep.scorer_trials("commit", raw, scored, report)[2].missing, "empty is missing too"
+    scored[0]["exact"] = True
+    assert sweep.scorer_trials("fix-tested", raw, scored, report)[0].secondary
+    scored[2].update(detector_pass=True, unrepaired=["engine/b.py"])  # one planted file left
+    assert sweep.scorer_trials("fix-tested", raw, scored, report)[2].partial
+    assert not sweep.scorer_trials("fix-tested", raw, scored, report)[0].partial
+    assert sweep.issue_ids("fix-tested") == sweep.KINDS["fix-tested"]["issues"]
+    assert [t.issue for t in sweep.scorer_trials("commit", raw, scored, report)][0] == "i1#1"
+    assert len(sweep.issue_ids("commit")) * sweep.KINDS["commit"]["repeats"] == 4
+
+
+def test_round_2_counts_every_repeat_and_the_wilson_rule_drops_inside_the_top_3(
+    sweep: ModuleType,
+) -> None:
+    """Round 2 (plans/MODEL_TOURNAMENT.md): each repeat its own cell, no floor, and a top-3 model
+    whose Wilson upper bound is below the leader's lower bound drops."""
+
+    def three(model: str, k: int, gib: float) -> Any:
+        oks = [i < k for i in range(3 * N)]
+        ts = tuple(trial(sweep, i % N, oks[i], repeat=1 + i // N) for i in range(3 * N))
+        return sweep.as_cells(sweep.Study(model, gib, ts))
+
+    studies = [three("lead", 24, 9.0), three("mid", 20, 5.0), three("low", 6, 1.0)]
+    assert studies[0].trials[N].issue == "i0#2" and not studies[0].reused
+    result = sweep.rank(studies, 3 * N, keep=3, round2=True)
+    assert [r.k for r in result.ranked] == [24, 20, 6] and result.floor == 0
+    assert names(result.outclassed) == ["low"] and names(result.forward) == ["lead", "mid"]
+    text = sweep.markdown("specified-edit", result)
+    assert "every repeat its own cell" in text and "Dropped by the Wilson rule" in text
+    assert "Floor:" not in text
+    named = sweep.Study("m", 1.0, (sweep.Trial("i0#2", 1, True, False, False, 60.0),))
+    assert sweep.as_cells(named).trials[0].issue == "i0#2"  # commit names its cells already
+
+
+def test_prose_trials_read_correct_and_silent_wrong_from_the_report(sweep: ModuleType) -> None:
+    """M8: the primary is the report's `correct`, the secondary its `silent_wrong`, a fault
+    stays a fault; rows keep their repeat and the raw record's gpu."""
+    v = SimpleNamespace(issue="pe-x-1", fault="", correct=False, silent_wrong=True,
+                        missing_answer=False, secs=70.0, trial_id="t1")  # fmt: skip
+    f = SimpleNamespace(issue="pe-x-2", fault="harness_error", correct=False, silent_wrong=False,
+                        missing_answer=False, secs=5.0, trial_id="t2")  # fmt: skip
+    report = SimpleNamespace(load_verdicts=lambda raw, scored, profile: [v, f])
+    got = sweep.prose_trials(
+        [{"trial_id": "t1", "gpu": "100% GPU"}], [{"repeat": 2}, {"repeat": 1}], report, "p"
+    )
+    assert [(t.issue, t.repeat, t.primary, t.secondary, t.fault, t.gpu) for t in got] == [
+        ("pe-x-1", 2, False, True, False, "100% GPU"),
+        ("pe-x-2", 1, False, False, True, ""),
+    ]
+    assert sweep.KINDS["prose-edit"]["profile"] == "prose-edit"
+
+
+def test_tested_trials_read_the_verdicts_on_the_profile_the_rows_ran_on(
+    sweep: ModuleType, tmp_path: Path
+) -> None:
+    """A fresh set runs on its own profile; the report checks each row against that build."""
+    seen: list[str] = []
+    verdict = SimpleNamespace(
+        issue="i", trial_id="t", correct=True, fault="", missing_answer=False, secs=5.0,
+        silent_wrong=False,
+    )  # fmt: skip
+
+    def load_verdicts(path: Path, repeats: int, profile: str) -> tuple[str, list[Any]]:
+        seen.append(profile)
+        return "m", [verdict]
+
+    report = SimpleNamespace(load_verdicts=load_verdicts, named_pass_for=None)
+    scored = tmp_path / "s.scored.jsonl"
+    scored.write_text(json.dumps({"trial_id": "t", "repeat": 2}) + "\n")
+    (tmp_path / "s.jsonl").write_text(json.dumps({"trial_id": "t", "gpu": "100% GPU"}) + "\n")
+    _, got = sweep.tested_trials(scored, report, profile="tested-edit-final")
+    assert seen == ["tested-edit-final"]
+    assert [(t.repeat, t.primary, t.gpu) for t in got] == [(2, True, "100% GPU")]
+    sweep.tested_trials(scored, report)
+    assert seen[-1] == "tested-edit"
+
+
+def test_m2_wide_round_2_ties_go_to_fewer_silent_wrong_before_disk_size(sweep: ModuleType) -> None:
+    """plans/M2_WIDE.md Runs 2: round 2 ties go to fewer silent_wrong, then the smaller model on
+    disk. The 2026-12-18 regrade's round 2 (48 cells): qwen3.8 48, then qwen3.5, qwen3.6 and
+    glm-4.7-flash at 47 with silent_wrong 1, 1 and 0; the plan's top 3 is qwen3.8, glm, qwen3.5.
+    Other kinds keep the tournament's rule (smaller on disk)."""
+    n = 48
+
+    def cells(model: str, k: int, silent: int, gib: float) -> Any:
+        ts = tuple(
+            trial(sweep, i % 16, i < k, repeat=1 + i // 16, secondary=k <= i < k + silent)
+            for i in range(n)
+        )
+        return sweep.as_cells(sweep.Study(model, gib, ts))
+
+    studies = [
+        cells("gemma4:26b-64k", 43, 4, 17.33),
+        cells("glm-4.7-flash", 47, 0, 17.71),
+        cells("muse-glimmer:30b-64k", 46, 2, 16.91),
+        cells("qwen3.5:27b-64k", 47, 1, 16.22),
+        cells("qwen3.6:27b-64k", 47, 1, 16.55),
+        cells("qwen3.8:27b-64k", 48, 0, 16.52),
+    ]
+    assert sweep.KINDS["tested-edit-wide"].get("round2_fewer_silent_wrong") is True
+    assert not any(
+        v.get("round2_fewer_silent_wrong")
+        for k, v in sweep.KINDS.items()
+        if k != "tested-edit-wide"
+    )
+    wide = sweep.rank(studies, n, keep=3, round2=True, fewer_secondary=True)
+    assert names(wide.forward) == ["qwen3.8:27b-64k", "glm-4.7-flash", "qwen3.5:27b-64k"]
+    assert "Ties go to fewer silent_wrong, then the smaller model on disk" in sweep.markdown(
+        "tested-edit-wide", wide
+    )
+    plain = sweep.rank(studies, n, keep=3, round2=True)
+    assert names(plain.forward) == ["qwen3.8:27b-64k", "qwen3.5:27b-64k", "qwen3.6:27b-64k"]

@@ -28,6 +28,8 @@ import dataclasses
 import importlib.util
 import json
 import re
+import shlex
+import subprocess
 import sys
 import tempfile
 import time
@@ -39,9 +41,12 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-ID_KIND = re.compile(r"^sweep-(specified-edit|tested-edit)-[a-z0-9-]+$")
+ID_KIND = re.compile(
+    r"^sweep-(specified-edit|tested-edit-wide|tested-edit|fix-tested|commit|prose-edit)-[a-z0-9-]+$"
+)
 SCORE_LIMIT = 15.0  # seconds; MODEL_SWEEP.md decision 11
 ATTEMPTS = 3  # runs of one issue before it is left unscored and reported
+BEFORE_TRIAL: list[str] = []  # --before-trial: a command that blocks until the GPU may be used
 
 
 # ---------------------------------------------------------------- the stop rule (pure)
@@ -113,6 +118,17 @@ def drive_study(
 
 
 # ---------------------------------------------------------------- the impure shell
+def what_to_run(
+    baseline: str, kind_profile: str, kind_ids: Sequence[str], profile_ids: Sequence[str]
+) -> tuple[list[str], list[str] | None]:
+    """(issues, --only) for a study. A round study's baseline is its kind's profile: it runs the
+    kind's issues with --only. A final's is a fresh profile (plans/MODEL_TOURNAMENT.md step 3): it
+    runs that whole profile with no --only, which a confirmatory study requires."""
+    if baseline == kind_profile:
+        return list(kind_ids), list(kind_ids)
+    return list(profile_ids), None
+
+
 def _spike(name: str) -> ModuleType:
     """A sibling spike script as a module."""
     spec = importlib.util.spec_from_file_location(f"spike_{name}", ROOT / "spikes" / f"{name}.py")
@@ -132,8 +148,8 @@ def read_ids(path: Path) -> list[str]:
         if line:
             if not ID_KIND.fullmatch(line):
                 raise ValueError(
-                    f"{line!r} is not a sweep study id (sweep-specified-edit-* or "
-                    "sweep-tested-edit-*)"
+                    f"{line!r} is not a sweep study id (sweep-<kind>-*, kind specified-edit, "
+                    "tested-edit, tested-edit-wide, fix-tested or commit)"
                 )
             ids.append(line)
     if len(set(ids)) != len(ids):
@@ -142,7 +158,8 @@ def read_ids(path: Path) -> list[str]:
 
 
 def kind_of(study_id: str) -> str:
-    """`specified-edit` or `tested-edit` from a study id."""
+    """The kind (`specified-edit`, `tested-edit`, `tested-edit-wide`, `fix-tested`, `commit`) of a
+    study id."""
     match = ID_KIND.fullmatch(study_id)
     if not match:
         raise ValueError(f"{study_id!r} is not a sweep study id")
@@ -157,13 +174,20 @@ def classify_new(
     report = _spike(str(rank.KINDS[kind]["report"]))
     if kind == "specified-edit":
         return list(rank.specified_trials(raw_new, scored_new, report))
+    if kind in ("fix-tested", "commit"):
+        return list(rank.scorer_trials(kind, raw_new, scored_new, report))
+    if kind == "prose-edit":
+        return list(
+            rank.prose_trials(raw_new, scored_new, report, str(rank.KINDS[kind]["profile"]))
+        )
     with (
         tempfile.TemporaryDirectory() as tmp
     ):  # load_verdicts reads a scored file beside its raw file
         raw, scored = Path(tmp) / "x.jsonl", Path(tmp) / "x.scored.jsonl"
         raw.write_text("".join(json.dumps(r) + "\n" for r in raw_new))
         scored.write_text("".join(json.dumps(r) + "\n" for r in scored_new))
-        return list(rank.tested_trials(scored, report, with_named=False)[1])
+        profile = str(rank.KINDS[kind]["profile"])
+        return list(rank.tested_trials(scored, report, with_named=False, profile=profile)[1])
 
 
 def _read(path: Path) -> list[dict[str, Any]]:
@@ -221,20 +245,25 @@ def run_study(study_id: str, lever2: bool, timer: Timer, poll: float) -> tuple[s
     from bench.issues import trials
 
     kind = kind_of(study_id)
-    registry.registered(study_id)  # refuses a study that is not live
+    profile = str(registry.registered(study_id)["baseline"])  # refuses a study that is not live
     rank = _spike("model_sweep_rank")
-    profile = str(rank.KINDS[kind]["profile"])
-    ids = list(runner.load_profile(layout.VERSION, profile).issue_ids)
+    profile_ids = runner.load_profile(layout.VERSION, profile).issue_ids
+    ids, only = what_to_run(profile, str(rank.KINDS[kind]["profile"]), rank.issue_ids(kind),
+                            profile_ids)  # fmt: skip
+    assert set(ids) <= set(profile_ids), study_id
     out = registry.results_dir(layout.ROOT) / "experiments" / f"{study_id}.jsonl"
     scored_path = out.with_name(f"{study_id}.scored.jsonl")
 
     def go(only: list[str] | None) -> None:
+        if BEFORE_TRIAL:  # e.g. wait out a peer's GPU job that started between two trials
+            subprocess.run(BEFORE_TRIAL, check=False)
         run_when_free(lambda: experiment.run(study_id, only=only), study_id, poll)
 
-    if not lever2:
-        go(None)
+    # repeats: too short to stop; a final runs whole
+    if not lever2 or int(rank.KINDS[kind].get("repeats", 1)) > 1 or only is None:
+        go(only)
         trials.score_file(out, profile, scored_path)
-        return f"{study_id}: run whole and scored (lever 2 off)", False
+        return f"{study_id}: run whole and scored", lever2
 
     scored = _read(scored_path)
     done = {}
@@ -281,7 +310,7 @@ def run_study(study_id: str, lever2: bool, timer: Timer, poll: float) -> tuple[s
             "finishing this study whole and running the rest whole",
             flush=True,
         )
-        go(None)
+        go(ids)
         trials.score_file(out, profile, scored_path)
         return f"{study_id}: lever 2 switched off here", False
     verdict = stop_decision(len(ids), result.outcomes.values())
@@ -309,7 +338,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     ap.add_argument("--score-limit", type=float, default=SCORE_LIMIT)
     ap.add_argument("--poll", type=float, default=60.0)
+    ap.add_argument(
+        "--before-trial", default="", help="a command run (and waited for) before each trial call"
+    )
     args = ap.parse_args(argv)
+    BEFORE_TRIAL[:] = shlex.split(args.before_trial)
     from bench.runner import DriftError
 
     ids = read_ids(args.ids_file)
